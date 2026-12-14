@@ -84,13 +84,27 @@ fn check(path: &Path, policy: &WritePolicy) -> Result<PathBuf> {
 /// the target appeared after the check, instead of a rename that would replace it. If a move
 /// fails, the temporary files and the files this call created are removed; files replaced with
 /// `overwrite` cannot be brought back.
+/// `stale` names files of the dataset that this write does not produce, such as the `.prj` of
+/// an earlier Shapefile when the new layer has no CRS: they are checked like the targets and
+/// removed once the new files are in place, so the dataset is not read with an old sidecar.
 /// Returns the total number of bytes written.
-pub(crate) fn write_files(files: &[(PathBuf, Vec<u8>)], policy: &WritePolicy) -> Result<u64> {
+pub(crate) fn write_files(
+    files: &[(PathBuf, Vec<u8>)],
+    stale: &[PathBuf],
+    policy: &WritePolicy,
+) -> Result<u64> {
     use std::io::Write;
     let targets = files
         .iter()
         .map(|(p, _)| check(p, policy))
         .collect::<Result<Vec<_>>>()?;
+    let mut old = vec![];
+    for p in stale {
+        let target = check(p, policy)?;
+        if std::fs::symlink_metadata(&target).is_ok() {
+            old.push((p, target));
+        }
+    }
 
     let mut tmps: Vec<PathBuf> = Vec::with_capacity(files.len());
     let cleanup = |paths: &[PathBuf]| {
@@ -158,6 +172,16 @@ pub(crate) fn write_files(files: &[(PathBuf, Vec<u8>)], policy: &WritePolicy) ->
             return Err(e);
         }
         placed.push(target.clone());
+    }
+    for (path, target) in old {
+        std::fs::remove_file(&target).map_err(|e| {
+            write_err(
+                path,
+                format!(
+                    "the new files are written, but this old sidecar could not be removed: {e}"
+                ),
+            )
+        })?;
     }
     Ok(files.iter().map(|(_, b)| b.len() as u64).sum())
 }

@@ -17,7 +17,7 @@ attributes, Latvian letters included, match too. All six reference tests of
 | Release binary | 3.3 MB (was 0.5 MB empty; 6.9 MB before the CRS table was compressed, see below) |
 | `agis open` on the zipped Shapefile | about 3 ms per run, cold process included |
 | `agis export` of 3 000 CSV points to a Shapefile | 13 ms |
-| Tests | 61 pass; the 16 tests of stages 2 and 3 stay ignored |
+| Tests | 65 pass; the 16 tests of stages 2 and 3 stay ignored |
 
 ## What is in it
 
@@ -76,13 +76,18 @@ attributes, Latvian letters included, match too. All six reference tests of
   warning that says how to set it. GeoJSON without a `crs` member and CSV with `lon`/`lat` columns
   are WGS84 without a warning.
 - **Rounding.** GeoJSON and CSV coordinates are rounded to 0.1 mm (9 decimals in degrees, 4 in
-  metres), as the stage 0 report planned for determinism; `--precision` changes it. Shapefiles keep
-  full precision.
+  metres), as the stage 0 report planned for determinism; `--precision` changes it, up to 15
+  (larger values are capped with a warning). Shapefiles keep full precision.
 - **CSV cells are written as they are.** Values starting with `=`, `+`, `-` or `@` are not
   escaped against spreadsheet formulas: they are data (negative numbers among them), and the output
   is meant for GIS tools. Worth knowing before opening an exported CSV in Excel.
 - **`export -f shp` with another extension** writes `<name>.shp` and its sidecars, and says so in
   a warning.
+- **Integers above 2^53 in a Shapefile** are stored as text with a warning: dBase numbers go
+  through f64, which would change the last digits.
+- **Overwriting a Shapefile** removes the sidecars the new dataset does not have (`.prj`, `.cpg`,
+  spatial indexes), so the new data is not read with an old CRS.
+- **`.tsv` output** is tab-separated, like `.tsv` input.
 - **Shapefile export of features without geometry** is refused with a hint to filter them or use
   GeoJSON, rather than dropped silently: the `shapefile` crate cannot mix null shapes with typed
   ones.
