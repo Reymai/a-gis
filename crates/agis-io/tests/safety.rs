@@ -1,7 +1,7 @@
 //! Issue #3: zip-slip and zip bombs when opening, and safe paths when exporting.
 
 use agis_core::{Crs, Error};
-use agis_io::{ArchiveLimits, ExportOptions, OpenOptions, WritePolicy};
+use agis_io::{ExportOptions, OpenOptions, ReadLimits, WritePolicy};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use zip::write::SimpleFileOptions;
@@ -89,13 +89,13 @@ fn refuses_archives_over_the_limits() {
     // Fine with the defaults.
     assert_eq!(agis_io::open(&z).unwrap().features.len(), 58);
 
-    let limited = |limits: ArchiveLimits| OpenOptions {
-        archive_limits: limits,
+    let limited = |limits: ReadLimits| OpenOptions {
+        limits,
         ..Default::default()
     };
     let err = refused(agis_io::open_with(
         &z,
-        &limited(ArchiveLimits {
+        &limited(ReadLimits {
             max_entries: 4,
             ..Default::default()
         }),
@@ -103,8 +103,8 @@ fn refuses_archives_over_the_limits() {
     assert!(err.contains("5 entries"), "{err}");
     let err = refused(agis_io::open_with(
         &z,
-        &limited(ArchiveLimits {
-            max_total_bytes: 10_000,
+        &limited(ReadLimits {
+            max_bytes: 10_000,
             ..Default::default()
         }),
     ));
@@ -235,4 +235,71 @@ fn export_needs_an_existing_directory() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("does not exist"), "{err}");
+}
+
+#[test]
+fn plain_files_are_read_within_the_limit() {
+    let limited = |max_bytes| OpenOptions {
+        limits: ReadLimits {
+            max_bytes,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // The .shp alone is 73.6 KB.
+    let err = agis_io::open_with(&path("riga/apkaimes_lks92.shp"), &limited(50_000)).unwrap_err();
+    assert!(
+        matches!(err, Error::Refused(_)) && err.to_string().contains("--max-mb"),
+        "{err}"
+    );
+    // The sidecars count too: 79.9 KB in all.
+    assert!(agis_io::open_with(&path("riga/apkaimes_lks92.shp"), &limited(79_000)).is_err());
+    assert!(agis_io::open_with(&path("riga/apkaimes_lks92.shp"), &limited(80_000)).is_ok());
+    let err =
+        agis_io::open_with(&path("riga/addresses_synthetic.csv"), &limited(50_000)).unwrap_err();
+    assert!(matches!(err, Error::Refused(_)), "{err}");
+    let small = agis_io::open_with(&path("riga/depots_synthetic.csv"), &limited(50_000)).unwrap();
+    assert_eq!(small.layer.features.len(), 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn devices_are_not_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("zero.geojson");
+    std::os::unix::fs::symlink("/dev/zero", &link).unwrap();
+    let err = agis_io::open(&link).unwrap_err().to_string();
+    assert!(err.contains("not a regular file"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn export_does_not_follow_a_link_at_the_temporary_name() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("victim.txt"), b"keep").unwrap();
+    std::os::unix::fs::symlink(
+        dir.path().join("victim.txt"),
+        dir.path().join("out.geojson.agis-tmp"),
+    )
+    .unwrap();
+    let err = agis_io::export(&layer(), &dir.path().join("out.geojson"), None).unwrap_err();
+    assert!(err.to_string().contains("temporary file"), "{err}");
+    assert_eq!(
+        std::fs::read(dir.path().join("victim.txt")).unwrap(),
+        b"keep"
+    );
+    assert!(!dir.path().join("out.geojson").exists());
+}
+
+#[test]
+fn a_failed_shapefile_export_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    // A directory where the .prj would go: everything is checked first, so nothing is written.
+    std::fs::create_dir(dir.path().join("depots.prj")).unwrap();
+    assert!(agis_io::export(&layer(), &dir.path().join("depots.shp"), None).is_err());
+    let left: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(left, ["depots.prj"]);
 }

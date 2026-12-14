@@ -17,7 +17,7 @@ attributes, Latvian letters included, match too. All six reference tests of
 | Release binary | 3.3 MB (was 0.5 MB empty; 6.9 MB before the CRS table was compressed, see below) |
 | `agis open` on the zipped Shapefile | about 3 ms per run, cold process included |
 | `agis export` of 3 000 CSV points to a Shapefile | 13 ms |
-| Tests | 55 pass; the 16 tests of stages 2 and 3 stay ignored |
+| Tests | 61 pass; the 16 tests of stages 2 and 3 stay ignored |
 
 ## What is in it
 
@@ -51,10 +51,15 @@ attributes, Latvian letters included, match too. All six reference tests of
 - **#3, zip-slip and zip bombs.** Nothing from an archive is written to disk. Entry names with
   `..`, an absolute path or a drive letter refuse the archive. Entry count, total uncompressed
   size and the compression ratio of each entry are checked from the headers before reading, and
-  the sizes again while reading, since headers can lie. `export` refuses to overwrite unless asked,
-  checks every file of a Shapefile before writing any, writes through a temporary name, refuses
-  symbolic links, and with `WritePolicy::allowed_dir` (for the MCP server) stays inside one
-  directory after resolving `..` and links. Each case has a test with a crafted zip or path.
+  the sizes again while reading, since headers can lie. Plain files and their sidecars have the
+  same size limit (`ReadLimits::max_bytes`, 256 MiB by default, CLI `--max-mb`), and devices or
+  pipes are not opened. `export` refuses to overwrite unless asked, checks every file of a
+  Shapefile before writing any, writes each file under a temporary name created exclusively, moves
+  it into place with a hard link when not overwriting (so a file that appears in between is not
+  replaced), removes what it created if a later file fails, refuses symbolic links, and with
+  `WritePolicy::allowed_dir` (for the MCP server) stays inside one directory after resolving `..`
+  and links. Each case has a test with a crafted zip or path. Files replaced with `--overwrite`
+  cannot be restored if a later file of the same dataset fails.
 - **#4, datum-shift warnings.** `inspect`, `open` and `export` warn when a CRS uses a
   seven-parameter shift (by `+towgs84` or by a proj4 datum name such as `potsdam` or `OSGB36`), a
   grid shift, or is one of the codes the stage 0 check measured against PROJ (DHDN 3.1 m, Krovak
@@ -73,6 +78,11 @@ attributes, Latvian letters included, match too. All six reference tests of
 - **Rounding.** GeoJSON and CSV coordinates are rounded to 0.1 mm (9 decimals in degrees, 4 in
   metres), as the stage 0 report planned for determinism; `--precision` changes it. Shapefiles keep
   full precision.
+- **CSV cells are written as they are.** Values starting with `=`, `+`, `-` or `@` are not
+  escaped against spreadsheet formulas: they are data (negative numbers among them), and the output
+  is meant for GIS tools. Worth knowing before opening an exported CSV in Excel.
+- **`export -f shp` with another extension** writes `<name>.shp` and its sidecars, and says so in
+  a warning.
 - **Shapefile export of features without geometry** is refused with a hint to filter them or use
   GeoJSON, rather than dropped silently: the `shapefile` crate cannot mix null shapes with typed
   ones.

@@ -128,3 +128,13 @@ fn later_stages_exit_with_code_2() {
     assert_eq!(out.status.code(), Some(2));
     assert!(stderr(&out).contains("stage 2"));
 }
+
+#[test]
+fn input_size_limit_can_be_raised() {
+    let shp = path("riga/apkaimes_lks92.shp");
+    // 80 KB of Shapefile is under the default limit and over 0 MB.
+    json(&["open", &shp]);
+    let out = agis(&["open", &shp, "--max-mb", "0"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("--max-mb"), "{}", stderr(&out));
+}

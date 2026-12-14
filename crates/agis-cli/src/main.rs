@@ -5,7 +5,7 @@
 //! "layer" here is a file path.
 
 use agis_core::Crs;
-use agis_io::{CsvColumns, ExportOptions, Format, OpenOptions, WritePolicy};
+use agis_io::{CsvColumns, ExportOptions, Format, OpenOptions, ReadLimits, WritePolicy};
 use clap::{Args, Parser, Subcommand};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -41,6 +41,9 @@ struct Input {
     /// Layer id (default: the file name without extension)
     #[arg(long)]
     id: Option<String>,
+    /// Refuse input larger than this many megabytes (file and sidecars, or unzipped archive)
+    #[arg(long, value_name = "MB", default_value_t = agis_io::DEFAULT_MAX_BYTES >> 20)]
+    max_mb: u64,
 }
 
 #[derive(Subcommand)]
@@ -97,7 +100,10 @@ fn open(input: &Input) -> agis_core::Result<agis_io::Opened> {
             wkt: input.wkt.clone(),
         },
         encoding: input.encoding.clone(),
-        ..Default::default()
+        limits: ReadLimits {
+            max_bytes: input.max_mb.saturating_mul(1 << 20),
+            ..Default::default()
+        },
     };
     agis_io::open_with(&input.path, &opts)
 }

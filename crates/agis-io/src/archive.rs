@@ -9,25 +9,63 @@ use agis_core::{Error, Result};
 use std::io::Read;
 use std::path::Path;
 
-/// Limits for reading an archive. The defaults suit any real Shapefile an agent should load.
+/// Limits for reading input, plain files and archives alike. The defaults suit the data an
+/// agent should load in one go; the parsed layer takes a few times more memory than the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ArchiveLimits {
-    /// Entries in the archive, directories included.
+pub struct ReadLimits {
+    /// Bytes read for one dataset in total: a file with its sidecars, or the uncompressed
+    /// content of an archive.
+    pub max_bytes: u64,
+    /// Entries in an archive, directories included.
     pub max_entries: usize,
-    /// Uncompressed bytes read from the archive in total.
-    pub max_total_bytes: u64,
-    /// Uncompressed / compressed size of one entry, checked for entries over 1 MiB.
+    /// Uncompressed / compressed size of one archive entry, checked for entries over 1 MiB.
     pub max_ratio: u64,
 }
 
-impl Default for ArchiveLimits {
+/// Default of [`ReadLimits::max_bytes`]: 256 MiB.
+pub const DEFAULT_MAX_BYTES: u64 = 256 << 20;
+
+impl Default for ReadLimits {
     fn default() -> Self {
         Self {
+            max_bytes: DEFAULT_MAX_BYTES,
             max_entries: 10_000,
-            max_total_bytes: 2 << 30, // 2 GiB, the Shapefile size limit
             max_ratio: 200,
         }
     }
+}
+
+/// How to raise the size limit, for error messages.
+const RAISE: &str = "raise `max_bytes` (CLI: --max-mb) if the data is meant to be this large";
+
+/// Reads a plain file within `budget` bytes, which it decreases. Never reads more than one
+/// byte past the budget, whatever the file claims to be (`/dev/zero` included).
+pub(crate) fn read_capped(path: &Path, budget: &mut u64, limits: ReadLimits) -> Result<Vec<u8>> {
+    let read_err = |e: std::io::Error| Error::Read {
+        path: path.display().to_string(),
+        message: e.to_string(),
+    };
+    let too_big = || {
+        Error::Refused(format!(
+            "`{}`: the data is larger than the limit of {} bytes; {RAISE}",
+            path.display(),
+            limits.max_bytes
+        ))
+    };
+    let file = std::fs::File::open(path).map_err(read_err)?;
+    if file.metadata().map_err(read_err)?.len() > *budget {
+        return Err(too_big());
+    }
+    let mut bytes = vec![];
+    file.take(*budget + 1)
+        .read_to_end(&mut bytes)
+        .map_err(read_err)?;
+    let got = bytes.len() as u64;
+    if got > *budget {
+        return Err(too_big());
+    }
+    *budget -= got;
+    Ok(bytes)
 }
 
 /// The files of one Shapefile, read from an archive.
@@ -61,7 +99,7 @@ fn unsafe_name(name: &str) -> bool {
 pub(crate) fn read_shapefile(
     path: &Path,
     inner: Option<&str>,
-    limits: ArchiveLimits,
+    limits: ReadLimits,
 ) -> Result<ShapefileParts> {
     let file = std::fs::File::open(path).map_err(|e| Error::Read {
         path: path.display().to_string(),
@@ -120,12 +158,12 @@ pub(crate) fn read_shapefile(
             names.push(name);
         }
     }
-    if declared_total > limits.max_total_bytes {
+    if declared_total > limits.max_bytes {
         return Err(refused(
             path,
             format!(
-                "{declared_total} bytes uncompressed, more than the limit of {}",
-                limits.max_total_bytes
+                "{declared_total} bytes uncompressed, more than the limit of {}; {RAISE}",
+                limits.max_bytes
             ),
         ));
     }
@@ -189,7 +227,7 @@ pub(crate) fn read_shapefile(
             .to_string(),
         ..Default::default()
     };
-    let mut budget = limits.max_total_bytes;
+    let mut budget = limits.max_bytes;
     for name in &names {
         let Some(ext) = ext_of(name) else { continue };
         if !name[..name.len() - ext.len() - 1].eq_ignore_ascii_case(stem) {
@@ -223,8 +261,9 @@ pub(crate) fn read_shapefile(
             return Err(refused(
                 path,
                 format!(
-                    "entry `{name}` is larger than its header says or than the limit of {} bytes",
-                    limits.max_total_bytes
+                    "entry `{name}` is larger than its header says or than the limit of {} \
+                     bytes; {RAISE}",
+                    limits.max_bytes
                 ),
             ));
         }
@@ -249,7 +288,21 @@ fn list(names: &[&String]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::unsafe_name;
+    use super::{ReadLimits, read_capped, unsafe_name};
+
+    #[cfg(unix)]
+    #[test]
+    fn endless_input_stops_one_byte_past_the_budget() {
+        let limits = ReadLimits {
+            max_bytes: 1 << 20,
+            ..Default::default()
+        };
+        let mut budget = limits.max_bytes;
+        let err = read_capped(std::path::Path::new("/dev/zero"), &mut budget, limits)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("larger than the limit"), "{err}");
+    }
 
     #[test]
     fn unsafe_names() {

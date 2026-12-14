@@ -279,6 +279,10 @@ fn cell(v: Option<&Value>) -> String {
 
 /// Writes a layer as CSV. Points become two columns (`lon`/`lat` in a geographic CRS,
 /// `x`/`y` otherwise); any other geometry becomes a `wkt` column.
+///
+/// Values are written as they are: cells starting with `=`, `+`, `-` or `@` are not escaped,
+/// since they are data (negative numbers among them). A spreadsheet may read such cells as
+/// formulas; the output is meant for GIS tools and scripts.
 pub(crate) fn write(layer: &Layer, precision: Option<u32>, geographic: bool) -> Result<Vec<u8>> {
     let fields: Vec<String> = layer.fields().into_iter().map(|f| f.name).collect();
     let has_geom = layer.features.iter().any(|f| f.geometry.is_some());
