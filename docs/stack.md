@@ -31,3 +31,17 @@ Apache-2.0, BSD, Zlib, Unicode, CC0. `deny.toml` keeps it that way in CI.
 | Fallback geometry (option) | `geos` | 11.3.1 | MIT | 2026-09 | 1.65 | **C GEOS is LGPL-2.1**: fine as a dynamically linked option, not in the default binary |
 | Snapshots | `insta` | 1.49.0 | Apache-2.0 | 2026-10 | 1.66 | dev only |
 | Property tests | `proptest` | 1.12.0 | MIT OR Apache-2.0 | 2026-10 | 1.88 | dev only |
+
+## Distribution (after stage 3)
+
+Plan and reasoning: [distribution.md](distribution.md). Nothing below is in the build yet.
+
+| Channel | Tool or service | Cost | Notes |
+|---|---|---|---|
+| Claude Code plugin | `.claude-plugin/plugin.json`, `.mcp.json`, skill, optional subagent | Free | No top-level `bin/` (claude.ai and Cowork refuse it). Target: the Claude plugin directory, which no longer accepts standalone MCPB |
+| npm | One package per platform as `optionalDependencies` (esbuild / Biome pattern) | Free | No `postinstall`: Claude Code installs plugin dependencies with `--ignore-scripts` |
+| Linux | `x86_64` / `aarch64-unknown-linux-musl`, static | Free | GitHub Releases, npm, cargo. Benchmark the musl allocator against glibc |
+| macOS | Homebrew formula in our own tap | Free | Unsigned; Apple Developer Program ($99/year) only later |
+| Windows | SignPath Foundation | Free for OSI-licensed projects | Needs an existing release, manual approval per release, a code signing policy page; publisher on the certificate is SignPath Foundation |
+| crates.io | `cargo install a-gis` | Free | Workspace is `publish = false` today |
+| WASM | not planned | | Fallback only: about 1.2-2× slower, tens of ms cold start |
