@@ -58,10 +58,10 @@ fn open_prints_layer_summary() {
 
 #[test]
 fn inspect_prints_samples_and_stats() {
-    let i = json(&["inspect", &path("riga/competitors_synthetic.csv")]);
-    assert_eq!(i["features"], 60);
+    let i = json(&["inspect", &path("riga/supermarkets_osm.csv")]);
+    assert_eq!(i["features"], 163);
     assert_eq!(i["samples"].as_array().unwrap().len(), 5);
-    let brand = &i["field_stats"][1];
+    let brand = &i["field_stats"][2];
     assert_eq!(brand["name"], "brand");
     assert!(!brand["top"].as_array().unwrap().is_empty());
     // The CRS of a WKT column is assumed, and the answer says so.

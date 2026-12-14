@@ -19,7 +19,7 @@ def gj(dst, src, *extra): sh("ogr2ogr", "-f", "GeoJSON", "-lco", "RFC7946=NO", o
 
 # ---------- inputs in metric CRS, so the probe tests geometry only ----------
 gj("apkaimes_lks92.geojson", f"{TD}/riga/apkaimes_lks92.shp")
-gj("competitors_lks92.geojson", f"{TD}/riga/competitors_synthetic.csv", "-oo", "GEOM_POSSIBLE_NAMES=wkt", "-oo", "KEEP_GEOM_COLUMNS=NO", "-s_srs", "EPSG:4326", "-t_srs", "EPSG:3059")
+gj("competitors_lks92.geojson", f"{TD}/riga/supermarkets_osm.csv", "-oo", "GEOM_POSSIBLE_NAMES=wkt", "-oo", "KEEP_GEOM_COLUMNS=NO", "-s_srs", "EPSG:4326", "-t_srs", "EPSG:3059")
 gj("river_lks92.geojson", f"{TD}/riga/daugava_ne10m.geojson", "-t_srs", "EPSG:3059")
 gj("zones_lks92.geojson", f"{TD}/riga/delivery_zones_synthetic.geojson", "-t_srs", "EPSG:3059")
 gj("countries_3035.geojson", f"{TD}/stress/ne10m_countries_nordic_baltic.geojson", "-t_srs", "EPSG:3035")

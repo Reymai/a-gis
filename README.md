@@ -11,7 +11,7 @@ server (stage 3) are not there yet; their tests are in place and fail on purpose
 
 ```sh
 agis open testdata/riga/apkaimes_lks92.zip          # id, features, geometry types, CRS, bounds, fields
-agis inspect testdata/riga/addresses_synthetic.csv  # plus 5 sample features and field statistics
+agis inspect testdata/riga/addresses_vzd.csv        # plus 5 sample features and field statistics
 agis export testdata/riga/apkaimes_lks92.shp -o apkaimes.geojson --crs 4326
 agis export points.csv --x E --y N --source-crs 3059 -o points.shp
 ```
@@ -55,7 +55,7 @@ Test data and its sources: [testdata/README.md](testdata/README.md). Stack versi
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). The test data under `testdata/` keeps the licences of its sources (CC BY 4.0, ODbL 1.0, public domain), listed in [testdata/README.md](testdata/README.md).
 
 ## Authorship
 
