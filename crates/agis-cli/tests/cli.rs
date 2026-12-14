@@ -2,6 +2,13 @@
 
 use std::process::Command;
 
+/// `testdata/<rel>` at the workspace root.
+fn path(rel: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata")
+        .join(rel)
+}
+
 fn agis() -> Command {
     Command::new(env!("CARGO_BIN_EXE_agis"))
 }
@@ -21,12 +28,7 @@ fn ops_lists_operations() {
 #[ignore = "stage 1"]
 fn open_prints_layer_summary() {
     let out = agis()
-        .args([
-            "open",
-            agis_core::testdata::path("riga/apkaimes_lks92.shp")
-                .to_str()
-                .unwrap(),
-        ])
+        .args(["open", path("riga/apkaimes_lks92.shp").to_str().unwrap()])
         .output()
         .unwrap();
     assert!(

@@ -11,7 +11,7 @@ Inputs for the five MVP scenarios and the reference results the engine must matc
 | `stress/ne10m_countries_nordic_baltic.geojson` | 9 countries with complex coasts (Norway's fjords, archipelagos) | Natural Earth 10m admin 0 | Public domain |
 | `stress/ne10m_places_baltic.geojson` | 33 populated places around the Baltic | Natural Earth 10m populated places | Public domain |
 
-Everything in `riga/` except the river is **derived** from the sources by `tools/make_testdata.py` (fixed seed, byte-identical on re-run):
+Everything in `riga/` except the river is **derived** from the sources by `tools/make_testdata.py` (fixed seed; the .dbf date and zip timestamps are fixed too, so a re-run gives the same bytes):
 
 | File | Scenario | Notes |
 |---|---|---|

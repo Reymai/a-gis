@@ -13,12 +13,8 @@ name = "agis-cli"
 version = "0.0.1"
 dependencies = [
  "agis-core",
- "agis-io",
- "agis-mcp",
  "agis-ops",
- "agis-render",
  "clap",
- "serde_json",
 ]
 
 [[package]]

@@ -6,9 +6,10 @@ use serde::{Deserialize, Serialize};
 
 pub use geo_types;
 
-pub mod testdata;
-
 /// Coordinate reference system, identified by an EPSG code.
+///
+/// Stored as `u32`, the range of EPSG codes. `proj4rs` and `crs-definitions` take `u16`:
+/// the reprojection boundary checks the range and returns an error naming the code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Crs {
     pub epsg: u32,

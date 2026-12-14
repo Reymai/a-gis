@@ -1,7 +1,14 @@
 //! Stage 1 reference tests for I/O and reprojection. They fail until stage 1 is done:
 //! run them with `cargo test -- --ignored`.
 
-use agis_core::{Crs, testdata::path};
+use agis_core::Crs;
+
+/// `testdata/<rel>` at the workspace root.
+fn path(rel: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata")
+        .join(rel)
+}
 
 #[test]
 #[ignore = "stage 1"]

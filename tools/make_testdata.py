@@ -18,11 +18,18 @@ def run(*a): subprocess.run(a, check=True)
 # 1. Scenario 5 input: the neighbourhoods as a Shapefile in the national grid LKS-92 (EPSG:3059), plus a zip.
 shp = os.path.join(OUT, "apkaimes_lks92.shp")
 run("ogr2ogr", "-overwrite", "-t_srs", "EPSG:3059", "-lco", "ENCODING=UTF-8", shp, SRC)
+# The .dbf header stores the date it was written (bytes 1-3: year-1900, month, day).
+# Fix it, so a re-run on another day gives the same bytes.
+with open(shp[:-3] + "dbf", "r+b") as fh:
+    fh.seek(1); fh.write(bytes([126, 1, 1]))  # 2026-01-01
+# Fixed timestamps in the zip, for the same reason.
 with zipfile.ZipFile(os.path.join(OUT, "apkaimes_lks92.zip"), "w", zipfile.ZIP_DEFLATED) as z:
     for ext in ("shp", "shx", "dbf", "prj", "cpg"):
         p = shp[:-3] + ext
         if os.path.exists(p):
-            z.write(p, os.path.basename(p))
+            info = zipfile.ZipInfo(os.path.basename(p), date_time=(2026, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            z.writestr(info, open(p, "rb").read())
 
 # Riga outline (union of neighbourhoods) in WGS84, used for sampling.
 ds = ogr.Open(SRC); lyr = ds.GetLayer()

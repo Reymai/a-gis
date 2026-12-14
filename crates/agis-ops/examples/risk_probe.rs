@@ -145,7 +145,8 @@ fn geom(input: &Path, out_dir: &str) {
                     .intersects(&z.bounding_rect().unwrap())
                 {
                     let ix = mp(a).intersection(&mp(z));
-                    if !ix.0.is_empty() {
+                    if ix.unsigned_area() > 0.0 {
+                        // same filter as the GEOS side
                         out.push((
                             format!("{}|{}", key(pa, "gid"), key(pz, "depot").as_str().unwrap())
                                 .into(),
@@ -247,11 +248,22 @@ fn proj(csv: &Path) {
     }
 }
 
+/// Prints `epsg,proj4` for each code, as proj4rs gets it from crs-definitions.
+fn defs(codes: &[String]) {
+    for c in codes {
+        let def = crs_definitions::from_code(c.parse().unwrap()).expect("unknown EPSG code");
+        println!("{c},{}", def.proj4);
+    }
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     match a.get(1).map(String::as_str) {
         Some("geom") => geom(Path::new(&a[2]), &a[3]),
         Some("proj") => proj(Path::new(&a[2])),
-        _ => eprintln!("usage: risk_probe geom <in_dir> <out_dir> | proj <points.csv>"),
+        Some("defs") => defs(&a[2..]),
+        _ => eprintln!(
+            "usage: risk_probe geom <in_dir> <out_dir> | proj <points.csv> | defs <epsg>..."
+        ),
     }
 }

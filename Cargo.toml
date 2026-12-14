@@ -48,4 +48,6 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
-panic = "abort"
+# Unwind, not abort: the MCP server must survive a panic inside one tool call
+# (it is caught at the tool boundary and returned as an error).
+panic = "unwind"

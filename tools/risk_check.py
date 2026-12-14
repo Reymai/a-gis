@@ -4,7 +4,7 @@
 Run from the repository root with a Python that has the GDAL bindings: python3 tools/risk_check.py
 Needs GDAL Python bindings (GEOS and PROJ inside) and cargo. Writes docs/risk-check-results.md.
 """
-import json, os, re, subprocess, tempfile, time, glob
+import json, os, subprocess, tempfile, time
 from osgeo import ogr, osr
 ogr.UseExceptions(); osr.UseExceptions()
 
@@ -119,8 +119,7 @@ with open(pts, "w") as fh:
             for j in range(N):
                 fh.write(f"{e},{x0 + (x1 - x0) * i / (N - 1):.6f},{y0 + (y1 - y0) * j / (N - 1):.6f}\n")
 res = sh(probe, "proj", pts).strip().splitlines()[1:]
-defs = open(glob.glob(os.path.expanduser("~/.cargo/registry/src/*/crs-definitions-0.6.0/src/defs.rs"))[0]).read()
-p4 = {int(m.group(1)): m.group(2) for m in re.finditer(r'^EPSG_\d+\|(\d+)\|"([^"]*)"', defs, re.M)}
+p4 = {int(l.split(",", 1)[0]): l.split(",", 1)[1] for l in sh(probe, "defs", *[str(c[0]) for c in CASES]).strip().splitlines()}
 
 def tr(src, dst):
     s, d = osr.SpatialReference(), osr.SpatialReference()
@@ -132,7 +131,7 @@ stats = {}
 for line in res:
     e, lon, lat, x, y = line.split(",")
     e = int(e); lon, lat = float(lon), float(lat)
-    st = stats.setdefault(e, dict(n=0, err=0, same=0.0, best=0.0, errmsg=""))
+    st = stats.setdefault(e, dict(n=0, err=0, proj_err=0, same=0.0, best=0.0, errmsg=""))
     st["n"] += 1
     if x == "err":
         st["err"] += 1; st["errmsg"] = y; continue
@@ -141,6 +140,7 @@ for line in res:
         bx, by, _ = tr(4326, e).TransformPoint(lon, lat)
         sx, sy, _ = tr(4326, p4[e]).TransformPoint(lon, lat)
     except Exception:
+        st["proj_err"] += 1  # PROJ itself failed: count it, never drop it silently
         continue
     geo = e in (4258,)
     k = 111320.0 if geo else 1.0  # degrees -> metres, roughly
@@ -162,11 +162,11 @@ for k, v in georep["near_coincident"].items():
     md.append(f"| {k} | {v['pairs']} | {v['panics']} | {v['invalid']} | {v['ms']:.0f} |")
 md += ["", "## proj4rs 0.3.1 vs PROJ 9.4", "",
        f"{N}×{N} grid of points over the area of use of each CRS, from WGS84. `same definition`: PROJ given the very same proj4 string (implementation error). `EPSG best`: PROJ's own pick from the EPSG database (definition error, mostly datum shifts). Maximum error, metres.", "",
-       "| EPSG | CRS | points | failed | same definition, m | EPSG best, m |", "|---|---|---|---|---|---|"]
+       "| EPSG | CRS | points | failed in proj4rs | failed in PROJ | same definition, m | EPSG best, m |", "|---|---|---|---|---|---|---|"]
 for e, *_, what in CASES:
     s = stats[e]
     fail = f"{s['err']} ({s['errmsg'][:60]})" if s["err"] else "0"
-    md.append(f"| {e} | {what} | {s['n']} | {fail} | {s['same']:.6f} | {s['best']:.3f} |")
+    md.append(f"| {e} | {what} | {s['n']} | {fail} | {s['proj_err']} | {s['same']:.6f} | {s['best']:.3f} |")
 os.makedirs(os.path.join(ROOT, "docs"), exist_ok=True)
 open(os.path.join(ROOT, "docs", "risk-check-results.md"), "w").write("\n".join(md) + "\n")
 print("\n".join(md))

@@ -3,12 +3,19 @@
 //! Tolerances: coordinates 1 mm in LKS-92; areas 1e-6 relative for overlays, 0.2 %
 //! for buffers (curve segmentation differs from QGIS/GEOS).
 
+/// `testdata/<rel>` at the workspace root.
+fn path(rel: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata")
+        .join(rel)
+}
+
 macro_rules! pending {
     ($($name:ident: $what:literal, $reference:literal;)*) => {$(
         #[test]
         #[ignore = "stage 2"]
         fn $name() {
-            let reference = agis_core::testdata::path($reference);
+            let reference = path($reference);
             assert!(reference.exists(), "missing reference {}", reference.display());
             todo!(concat!($what, " — compare with ", $reference));
         }

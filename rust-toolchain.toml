@@ -1,3 +1,4 @@
 [toolchain]
-channel = "stable"
+# Pinned for reproducible clippy and fmt results; bump deliberately.
+channel = "1.97"
 components = ["rustfmt", "clippy"]

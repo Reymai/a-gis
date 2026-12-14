@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../testdata"
 export QT_QPA_PLATFORM=offscreen
-R=reference; T=$(mktemp -d); mkdir -p "$R"; rm -f "$R"/*
+R=reference; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; mkdir -p "$R"; rm -f "$R"/*
 q() { qgis_process run "$@" > /dev/null 2>"$T/qgis.log" || { cat "$T/qgis.log"; exit 1; }; }
 gj() { ogr2ogr -f GeoJSON -lco RFC7946=NO -lco COORDINATE_PRECISION=4 -lco WRITE_NAME=NO "$@"; }  # metric, 0.1 mm
 gj84() { ogr2ogr -f GeoJSON -lco RFC7946=YES -lco COORDINATE_PRECISION=9 -lco WRITE_NAME=NO "$@"; } # ~0.1 mm
@@ -51,5 +51,4 @@ gj "$R/op_dissolve_all.geojson" $A -dialect SQLite -sql "SELECT ST_Union(geometr
 q native:intersection --INPUT=$A --OVERLAY="$T/zones.gpkg" --OVERLAY_FIELDS_PREFIX=z_ --OUTPUT="$T/ix.gpkg"
 gj "$R/op_intersect_zones_lks92.geojson" "$T/ix.gpkg" -t_srs EPSG:3059 -sql "SELECT gid, z_depot FROM ix ORDER BY gid, z_depot"
 
-rm -rf "$T"
 ls -la "$R"
