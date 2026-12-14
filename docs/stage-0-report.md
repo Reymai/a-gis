@@ -1,84 +1,83 @@
-# Этап 0: отчёт
+# Stage 0 report
 
-14.12.2026. Цифры ниже воспроизводит `tools/risk_check.py`, полные таблицы в
+14 December 2026. `tools/risk_check.py` reproduces every number below; the full tables are in
 [risk-check-results.md](risk-check-results.md).
 
-## Итог
+## Summary
 
-Оба технических риска из ТЗ на этих данных не подтвердились настолько, чтобы менять стек.
-`geo` 0.34 сделал все буферы и булевы операции без единой невалидной геометрии и без паник и
-совпал с GEOS до 0,1 % площади. `proj4rs` совпал с PROJ до микрометра на всех проекциях без
-сдвига датума и на сдвигах из трёх параметров. Расхождение есть только на сдвигах датума из семи
-параметров: до 3,1 м для немецкой DHDN. Для Латвии (LKS-92) это неважно: там сдвига нет.
+Neither technical risk from the spec showed up strongly enough to change the stack. `geo` 0.34
+ran every buffer and boolean operation without a single invalid geometry or panic and matched GEOS
+within 0.1 % of area. `proj4rs` matched PROJ within a micrometre on every projection without a
+datum shift and on three-parameter shifts. It only differs on seven-parameter datum shifts: up to
+3.1 m for the German DHDN. That does not matter for Latvia: LKS-92 has no datum shift.
 
-## Риск 1: буферы и булевы операции `geo`
+## Risk 1: buffers and boolean operations in `geo`
 
-Проверено на 58 настоящих районах Риги в LKS-92 и на 9 странах Natural Earth со сложными берегами
-(фьорды Норвегии, архипелаги Финляндии, Швеции, Греции и Хорватии) в EPSG:3035. Каждая операция
-повторена в GEOS 3.12 (то же, что внутри QGIS и PostGIS).
+Tested on the 58 real Riga neighbourhoods in LKS-92 and on 9 Natural Earth countries with complex
+coasts (Norway's fjords, the Finnish, Swedish, Greek and Croatian archipelagos) in EPSG:3035. Every
+operation was repeated in GEOS 3.12, the engine inside QGIS and PostGIS.
 
-| Проверка | Результат |
+| Check | Result |
 |---|---|
-| Буферы полигонов ±, линии, точек с объединением | 0 невалидных; расхождение с GEOS 0,002–0,12 % площади, это разная аппроксимация дуг отрезками |
-| Разность, пересечение, объединение (районы, страны, буферы) | 0 невалидных; районы совпадают с GEOS точно (≤ 0,0001 %), страны до 0,09 % (там на входе буфер) |
-| Почти совпадающие границы: 167 пар соседних районов, сдвиг 1 нм, 1 мкм, 1 мм | 0 паник, 0 невалидных результатов из 1 503 операций |
-| Скорость | Буферы в 1,5–3,5 раза медленнее GEOS; булевы операции от 2 раз медленнее до 8 раз быстрее. Самое долгое: буфер 9 стран за 0,23 с. Время GEOS замерено из Python, с накладными расходами |
+| Buffers of polygons (±), a line, and points with union | 0 invalid; 0.002–0.12 % of area differs from GEOS, from different segmentation of arcs |
+| Difference, intersection, union (neighbourhoods, countries, buffers) | 0 invalid; neighbourhoods match GEOS exactly (≤ 0.0001 %), countries within 0.09 % (their input is a buffer) |
+| Near-coincident edges: 167 pairs of touching neighbourhoods, shifted by 1 nm, 1 µm and 1 mm | 0 panics and 0 invalid results in 1,503 operations |
+| Speed | Buffers 1.5–3.5× slower than GEOS; boolean operations from 2× slower to 8× faster. Slowest: buffering the 9 countries, 0.23 s. GEOS was timed from Python, overhead included |
 
-Вывод: запасной вариант с GEOS не нужен для MVP. Оставляем `geo`, GEOS не подключаем (он ещё и
-под LGPL). Допуск для буферов в эталонных тестах ставим 0,2 % площади, для остальных наложений
-1e-6.
+Conclusion: the GEOS fallback is not needed for the MVP. Keep `geo` and leave GEOS out (its C
+library is also LGPL). Reference tests use a tolerance of 0.2 % of area for buffers and 1e-6 for
+other overlays.
 
-Что ещё не проверено: невалидные входные геометрии (самопересечения, «бантики»), которые
-встречаются в реальных шейпфайлах. Это задача этапа 2: решить, чинить ли вход автоматически.
+Not checked yet: invalid input geometries (self-intersections, bow-ties) that real Shapefiles
+contain. That belongs to stage 2, together with the decision whether to repair input automatically.
 
-## Риск 2: точность `proj4rs`
+## Risk 2: `proj4rs` accuracy
 
-Сетка 7×7 точек по области применения каждой из 18 систем координат, из WGS84. Две колонки:
-«та же формула» (PROJ с той же proj4-строкой: ошибка реализации) и «лучшее в PROJ» (PROJ по
-базе EPSG: ошибка определения).
+A 7×7 grid of points over the area of use of each of 18 coordinate systems, from WGS84. Two
+columns: "same definition" (PROJ given the same proj4 string, i.e. implementation error) and "PROJ
+best" (PROJ choosing from the EPSG database, i.e. definition error).
 
-| Что | Максимальная ошибка |
+| What | Maximum error |
 |---|---|
-| LKS-92, Web Mercator, World Mercator, LAEA Europe, UTM, Польша, SWEREF99, Lambert-93, полярная стереографическая, NZTM, Австралия, Нью-Йорк в футах | 1 мкм |
-| Швейцария CH1903+ (сдвиг датума из 3 параметров) | 1 мкм |
-| Великобритания OSGB36 (7 параметров) | 3,7 мм |
-| Германия DHDN, зона 3 (7 параметров) | **3,1 м** и в реализации, и против PROJ |
-| Чехия/Словакия S-JTSK, Krovak | Реализация 1 мкм, но **16 м** против PROJ: в `crs-definitions` другой набор параметров сдвига, чем выбирает PROJ |
+| LKS-92, Web Mercator, World Mercator, LAEA Europe, UTM, Poland, SWEREF99, Lambert-93, polar stereographic, NZTM, Australia, New York in US feet | 1 µm |
+| Switzerland CH1903+ (three-parameter shift) | 1 µm |
+| Great Britain OSGB36 (seven parameters) | 3.7 mm |
+| Germany DHDN zone 3 (seven parameters) | **3.1 m**, both in implementation and against PROJ |
+| Czechia/Slovakia S-JTSK, Krovak | 1 µm in implementation, but **16 m** against PROJ: `crs-definitions` carries a different shift than the one PROJ picks |
 
-Вывод: для Латвии и всех систем на ETRS89/WGS84 точность идеальная. Расхождения на старых
-национальных датумах с семью параметрами есть, но по порядку величины они сравнимы с точностью самих
-сдвигов из 7 параметров против официальных сеток (метр и больше; сетки в этой проверке не
-использовались). Опция
-сборки с `proj` нужна только для геодезической точности в таких системах; в MVP её не делаем,
-а в `inspect` и `reproject` предупреждаем, если в системе есть сдвиг датума из 7 параметров.
+Conclusion: for Latvia and every system based on ETRS89/WGS84 the accuracy is exact. Old national
+datums with seven-parameter shifts do differ, but by the same order of magnitude as the accuracy
+of seven-parameter shifts themselves against official grids (a metre or more; no grids were used
+in this check). A build option with `proj` is only needed for survey-grade work in such systems.
+It is not part of the MVP; `inspect` and `reproject` will warn when a system has a
+seven-parameter datum shift.
 
-Особенности API, которые надо учесть на этапе 1: `proj4rs` принимает географические координаты
-в радианах, а EPSG-коды только до 65 535.
+API details to handle in stage 1: `proj4rs` takes geographic coordinates in radians, and EPSG
+codes only up to 65,535.
 
-## Что ещё нашлось
+## Other findings
 
-- **Детерминизм.** `geo` вызывает `i_overlay` в режиме `MathMode::Float`; по документации
-  `i_overlay` побайтно одинаковый результат на разных платформах даёт только `Integer`. Требование
-  «побайтно одинаковый GeoJSON» поэтому может не выполниться между Linux, macOS и Windows. План:
-  округлять координаты при записи (0,1 мм) и сравнивать выходы трёх ОС в CI на этапе 2.
-- **`shapefile` не читает `.prj`.** CRS из `.prj` (WKT) разбираем сами: сравнением с WKT из
-  `crs-definitions` или по таблице частых систем.
-- **MSRV 1.90** из-за `geo` 0.34 и `rstar` 0.14. Для GeoParquet (`geoarrow` 0.10) нужен уже 1.95.
-- **Лицензии.** Все 233 крейта в сборке по умолчанию разрешительные. `rmcp` только под
-  Apache-2.0: в бинарник надо положить его NOTICE. C-библиотека GEOS под LGPL, поэтому только как
-  динамическая опция.
-- **Размер.** Пустой бинарник `agis` сейчас 0,5 МБ; лимит 10 МБ проверяется в CI.
+- **Determinism.** `geo` calls `i_overlay` in `MathMode::Float`; per the `i_overlay` docs, only
+  `Integer` mode is byte-identical across platforms. The "byte-identical GeoJSON" requirement may
+  therefore fail between Linux, macOS and Windows. Plan: round coordinates on write (0.1 mm) and
+  compare the outputs of the three OSes in CI during stage 2.
+- **`shapefile` does not read `.prj`.** We parse the CRS from the `.prj` WKT ourselves, by matching
+  against the WKT in `crs-definitions` or a table of common systems.
+- **MSRV 1.90**, set by `geo` 0.34 and `rstar` 0.14. GeoParquet (`geoarrow` 0.10) needs 1.95.
+- **Licences.** All 233 crates in the default build are permissive. `rmcp` is Apache-2.0 only:
+  ship its NOTICE with binaries. The GEOS C library is LGPL, so only as a dynamic option.
+- **Size.** The empty `agis` binary is 0.5 MB; CI enforces the 10 MB limit.
 
-## Данные
+## Data
 
-Сеть облачной среды этапа 0 не пускала на data.gov.lv, opendata.riga.lv, Geofabrik и сайт Natural
-Earth, поэтому настоящие границы районов Риги взяты из копии на GitHub, а Natural Earth из его
-репозитория на GitHub. Адреса, магазины, склады, участки и показатель для картограммы
-синтетические (с фиксированным зерном). Подробно: [testdata/README.md](../testdata/README.md).
-Перед публикацией репозитория нужно проверить лицензию данных районов Риги и по возможности
-заменить синтетику реальными выгрузками (адресный регистр VZD, кадастр VZD, OSM).
+The stage 0 cloud environment could not reach data.gov.lv, opendata.riga.lv, Geofabrik or the
+Natural Earth site. The real Riga neighbourhood boundaries therefore come from a copy on GitHub and
+Natural Earth from its GitHub repository. Addresses, shops, depots, parcels and the choropleth
+indicator are synthetic (fixed seed). Details: [testdata/README.md](../testdata/README.md). Before
+the repository goes public, confirm the licence of the Riga neighbourhood data and, where possible,
+replace the synthetic data with real extracts (VZD address register, VZD cadastre, OSM).
 
-## Что дальше
+## Next
 
-Этап 1: модель слоя, чтение и запись GeoJSON, CSV и Shapefile, перепроецирование, команды `open`,
-`inspect`, `export`. Готово, когда зелёные тесты в `crates/agis-io/tests/reference.rs`.
+Stage 1: layer model, reading and writing GeoJSON, CSV and Shapefile, reprojection, and the `open`,
+`inspect` and `export` commands. Done when the tests in `crates/agis-io/tests/reference.rs` pass.
