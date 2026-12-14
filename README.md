@@ -32,3 +32,9 @@ Test data and its sources: [testdata/README.md](testdata/README.md). Stack versi
 ## Licence
 
 MIT, see [LICENSE](LICENSE).
+
+## Authorship
+
+A-GIS is written by Raimonds Makars together with Claude (Anthropic): most code, tests and
+documents are drafted by Claude and reviewed by a human. Commits say so with a `Co-Authored-By`
+line.

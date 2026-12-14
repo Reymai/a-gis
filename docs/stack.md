@@ -1,0 +1,29 @@
+# Stack: versions and licences (checked 14.12.2026)
+
+From crates.io. The whole dependency tree of the default build (233 crates) is permissive: MIT,
+Apache-2.0, BSD, Zlib, Unicode, CC0. `deny.toml` keeps it that way in CI.
+
+| Task | Crate | Version | Licence | Released | MSRV | Notes |
+|---|---|---|---|---|---|---|
+| Geometry types | `geo-types` | 0.7.21 | MIT OR Apache-2.0 | 2026-11 | 1.75 | |
+| Geometry ops | `geo` | 0.34.0 | MIT OR Apache-2.0 | 2026-11 | **1.90** | Buffers and booleans via `i_overlay` 9.3; sets the workspace MSRV |
+| Spatial index | `rstar` | 0.14.0 | MIT OR Apache-2.0 | 2026-11 | 1.90 | |
+| Projections | `proj4rs` | 0.3.1 | MIT OR Apache-2.0 | 2026-11 | — | Features `geo-types`, `crs-definitions`. Geographic coordinates in **radians**. EPSG codes are `u16` |
+| EPSG database | `crs-definitions` | 0.6.0 | CC0-1.0 | 2026-09 | — | proj4 strings from epsg.io |
+| Projections (option) | `proj` | 0.32.0 | MIT OR Apache-2.0 | 2026-11 | 1.88 | Wraps C PROJ (MIT) |
+| GeoJSON | `geojson` | 1.0.0 | MIT OR Apache-2.0 | 2026-03 | — | First 1.0 |
+| Shapefile | `shapefile` | 0.9.0 | MIT | 2026-07 | — | Does not read `.prj`: parse it ourselves |
+| CSV | `csv` | 1.4.0 | Unlicense OR MIT | 2025-10 | 1.73 | |
+| WKT | `wkt` | 0.15.0 | MIT OR Apache-2.0 | 2026-11 | — | |
+| GeoPackage etc. (stage 4) | `geozero` | 0.15.1 | MIT OR Apache-2.0 | 2025-12 | 1.85 | |
+| FlatGeobuf (stage 4) | `flatgeobuf` | 7.1.1 | BSD-2-Clause AND (MIT OR Apache-2.0) | 2026-12 | 1.88 | |
+| GeoParquet (stage 4) | `geoarrow` / `geoparquet` | 0.10.0 | MIT OR Apache-2.0 | 2026-11 | 1.95 | Pulls Arrow and Parquet: measure binary size first |
+| Rendering | `resvg` / `usvg` | 0.51.0 | Apache-2.0 OR MIT | 2026-12 | 1.89 | |
+| Rasteriser | `tiny-skia` | 0.12.0 | BSD-3-Clause | 2026-02 | — | |
+| MCP | `rmcp` | 3.13.0 | Apache-2.0 | 2026-12 | 1.88 | Official SDK. Apache-2.0 only: keep its NOTICE when shipping binaries |
+| CLI | `clap` | 4.6.10 | MIT OR Apache-2.0 | 2026-11 | 1.85 | |
+| JSON | `serde` / `serde_json` | 1.0.230 / 1.0.157 | MIT OR Apache-2.0 | 2026-12 | 1.71 | |
+| Rare formats (option) | `gdal` | 0.19.0 | MIT | 2025-12 | 1.80 | Last release a year ago; C GDAL is MIT |
+| Fallback geometry (option) | `geos` | 11.3.1 | MIT | 2026-09 | 1.65 | **C GEOS is LGPL-2.1**: fine as a dynamically linked option, not in the default binary |
+| Snapshots | `insta` | 1.49.0 | Apache-2.0 | 2026-10 | 1.66 | dev only |
+| Property tests | `proptest` | 1.12.0 | MIT OR Apache-2.0 | 2026-10 | 1.88 | dev only |

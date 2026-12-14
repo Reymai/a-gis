@@ -1,0 +1,17 @@
+[package]
+name = "agis-render"
+description = "A-GIS map rendering to SVG and PNG"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+agis-core.workspace = true
+resvg.workspace = true
+tiny-skia.workspace = true
+
+[lints]
+workspace = true

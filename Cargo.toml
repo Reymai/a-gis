@@ -1,0 +1,53 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+repository = "https://github.com/Reymai/a-gis"
+description = "Lightweight headless GIS engine for AI agents: MCP server and CLI"
+publish = false
+
+[workspace.dependencies]
+agis-core = { path = "crates/agis-core" }
+agis-io = { path = "crates/agis-io" }
+agis-ops = { path = "crates/agis-ops" }
+agis-render = { path = "crates/agis-render" }
+agis-mcp = { path = "crates/agis-mcp" }
+
+# Stack pinned at stage 0 (see docs/stack.md for versions and licences)
+geo = "0.34"
+geo-types = "0.7.21"
+rstar = "0.14"
+proj4rs = { version = "0.3.1", features = ["geo-types", "crs-definitions"] }
+crs-definitions = "0.6"
+geojson = "1.0"
+shapefile = "0.9"
+csv = "1.4"
+wkt = "0.15"
+resvg = { version = "0.51", default-features = false, features = ["text"] }
+tiny-skia = "0.12"
+rmcp = { version = "3.13", features = ["server", "transport-io"] }
+clap = { version = "4.6", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "io-std"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+# Unwind, not abort: the MCP server must survive a panic inside one tool call
+# (it is caught at the tool boundary and returned as an error).
+panic = "unwind"
