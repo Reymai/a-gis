@@ -1,0 +1,7 @@
+SPDX-FileCopyrightText: OpenStreetMap contributors <https://www.openstreetmap.org/copyright>
+SPDX-License-Identifier: ODbL-1.0
+
+supermarkets_osm.csv is a derived database of OpenStreetMap data, available under the
+Open Database License 1.0 (https://opendatacommons.org/licenses/odbl/1-0/). It is not covered
+by the repository's MIT licence. Source: Geofabrik extract latvia-latest.osm.pbf, OSM data as of
+2026-12-13T21:20:59Z. See testdata/README.md.

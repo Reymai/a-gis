@@ -11,8 +11,8 @@ gj() { ogr2ogr -f GeoJSON -lco RFC7946=NO -lco COORDINATE_PRECISION=4 -lco WRITE
 gj84() { ogr2ogr -f GeoJSON -lco RFC7946=YES -lco COORDINATE_PRECISION=9 -lco WRITE_NAME=NO "$@"; } # ~0.1 mm
 
 # Shared intermediate inputs (not committed)
-ogr2ogr -f GPKG "$T/addr.gpkg" riga/addresses_synthetic.csv -oo X_POSSIBLE_NAMES=lon -oo Y_POSSIBLE_NAMES=lat -oo KEEP_GEOM_COLUMNS=NO -a_srs EPSG:4326 -nln addr
-ogr2ogr -f GPKG "$T/comp.gpkg" riga/competitors_synthetic.csv -oo GEOM_POSSIBLE_NAMES=wkt -oo KEEP_GEOM_COLUMNS=NO -s_srs EPSG:4326 -t_srs EPSG:3059 -nln comp
+ogr2ogr -f GPKG "$T/addr.gpkg" riga/addresses_vzd.csv -oo X_POSSIBLE_NAMES=lon -oo Y_POSSIBLE_NAMES=lat -oo KEEP_GEOM_COLUMNS=NO -a_srs EPSG:4326 -nln addr
+ogr2ogr -f GPKG "$T/comp.gpkg" riga/supermarkets_osm.csv -oo GEOM_POSSIBLE_NAMES=wkt -oo KEEP_GEOM_COLUMNS=NO -s_srs EPSG:4326 -t_srs EPSG:3059 -nln comp
 ogr2ogr -f GPKG "$T/river.gpkg" riga/daugava_ne10m.geojson -t_srs EPSG:3059 -nln river
 ogr2ogr -f GPKG "$T/zones.gpkg" riga/delivery_zones_synthetic.geojson -nln zones
 
@@ -34,12 +34,12 @@ gj "$R/s2_candidates_lks92.geojson" "$T/s2.gpkg" -sql "SELECT * FROM s2 ORDER BY
 # Scenario 3: parcels within 200 m of the river (QGIS)
 q native:buffer --INPUT="$T/river.gpkg" --DISTANCE=200 --SEGMENTS=32 --DISSOLVE=true --OUTPUT="$T/s3b.gpkg"
 gj "$R/s3_river_buffer_200m_lks92.geojson" "$T/s3b.gpkg"
-q native:extractbylocation --INPUT=riga/parcels_synthetic.geojson --PREDICATE=0 --INTERSECT="$T/s3b.gpkg" --OUTPUT="$T/s3.gpkg"
+q native:extractbylocation --INPUT=riga/parcels_vzd.geojson --PREDICATE=0 --INTERSECT="$T/s3b.gpkg" --OUTPUT="$T/s3.gpkg"
 ogr2ogr -f CSV "$R/s3_parcel_ids.csv" "$T/s3.gpkg" -sql "SELECT parcel_id FROM s3 ORDER BY parcel_id"
 
-# Scenario 4: join the CSV indicator to the neighbourhoods by name (QGIS)
-q native:joinattributestable --INPUT=riga/apkaimes_lks92.shp --FIELD=apkaime --INPUT_2=riga/apkaimes_indicator_synthetic.csv --FIELD_2=apkaime --FIELDS_TO_COPY=value --METHOD=1 --OUTPUT="$T/s4.gpkg"
-ogr2ogr -f CSV "$R/s4_apkaimes_indicator.csv" "$T/s4.gpkg" -sql "SELECT gid, apkaime, CAST(value AS integer) AS value FROM s4 ORDER BY gid"
+# Scenario 4: join the population CSV to the neighbourhoods by name (QGIS)
+q native:joinattributestable --INPUT=riga/apkaimes_lks92.shp --FIELD=apkaime --INPUT_2=riga/apkaimes_population.csv --FIELD_2=apkaime --FIELDS_TO_COPY=population --METHOD=1 --OUTPUT="$T/s4.gpkg"
+ogr2ogr -f CSV "$R/s4_apkaimes_indicator.csv" "$T/s4.gpkg" -sql "SELECT gid, apkaime, CAST(population AS integer) AS population FROM s4 ORDER BY gid"
 
 # Single operations on the neighbourhoods in LKS-92 (GDAL SQLite dialect = GEOS)
 A=riga/apkaimes_lks92.shp

@@ -255,8 +255,7 @@ fn plain_files_are_read_within_the_limit() {
     // The sidecars count too: 79.9 KB in all.
     assert!(agis_io::open_with(&path("riga/apkaimes_lks92.shp"), &limited(79_000)).is_err());
     assert!(agis_io::open_with(&path("riga/apkaimes_lks92.shp"), &limited(80_000)).is_ok());
-    let err =
-        agis_io::open_with(&path("riga/addresses_synthetic.csv"), &limited(50_000)).unwrap_err();
+    let err = agis_io::open_with(&path("riga/addresses_vzd.csv"), &limited(50_000)).unwrap_err();
     assert!(matches!(err, Error::Refused(_)), "{err}");
     let small = agis_io::open_with(&path("riga/depots_synthetic.csv"), &limited(50_000)).unwrap();
     assert_eq!(small.layer.features.len(), 3);

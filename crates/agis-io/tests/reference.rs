@@ -79,7 +79,7 @@ fn opens_zipped_shapefile() {
 #[test]
 fn opens_csv_with_lat_lon_columns() {
     let opened = agis_io::open_with(
-        &path("riga/addresses_synthetic.csv"),
+        &path("riga/addresses_vzd.csv"),
         &agis_io::OpenOptions::default(),
     )
     .expect("points from lat/lon");
@@ -92,18 +92,18 @@ fn opens_csv_with_lat_lon_columns() {
     assert!(!f.properties.contains_key("lat"));
     assert_eq!(
         f.geometry,
-        Some(Geometry::Point(Point::new(24.221751, 57.012168)))
+        Some(Geometry::Point(Point::new(24.134393, 56.955453)))
     );
 }
 
 #[test]
 fn opens_csv_with_wkt_column() {
     let opened = agis_io::open_with(
-        &path("riga/competitors_synthetic.csv"),
+        &path("riga/supermarkets_osm.csv"),
         &agis_io::OpenOptions::default(),
     )
     .expect("points from WKT");
-    assert_eq!(opened.layer.features.len(), 60);
+    assert_eq!(opened.layer.features.len(), 163);
     // WKT has no CRS: degrees are assumed to be WGS84, and the agent is told.
     assert_eq!(opened.layer.crs, Some(Crs::WGS84));
     assert!(
@@ -111,14 +111,14 @@ fn opens_csv_with_wkt_column() {
         "{:?}",
         opened.warnings
     );
-    assert_eq!(opened.layer.features[0].properties["brand"], "B");
+    assert_eq!(opened.layer.features[0].properties["brand"], "Maxima");
 }
 
 #[test]
 fn reads_geojson_crs_member() {
-    let parcels = agis_io::open(&path("riga/parcels_synthetic.geojson")).unwrap();
+    let parcels = agis_io::open(&path("riga/parcels_vzd.geojson")).unwrap();
     assert_eq!(parcels.crs, Some(Crs::LKS92));
-    assert_eq!(parcels.features.len(), 576);
+    assert_eq!(parcels.features.len(), 590);
     let places = agis_io::open(&path("stress/ne10m_places_baltic.geojson")).unwrap();
     assert_eq!(places.crs, Some(Crs::WGS84));
 }
@@ -176,7 +176,7 @@ proptest! {
 
 #[test]
 fn missing_crs_error_says_how_to_fix_it() {
-    let mut layer = agis_io::open(&path("riga/addresses_synthetic.csv")).unwrap();
+    let mut layer = agis_io::open(&path("riga/addresses_vzd.csv")).unwrap();
     layer.crs = None;
     let err = agis_io::reproject(&layer, Crs::LKS92)
         .unwrap_err()
