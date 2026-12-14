@@ -1,7 +1,7 @@
 //! Shapefile: `.shp` + `.shx` + `.dbf`, the CRS from `.prj` and the text encoding from `.cpg`.
 //! Read from disk or from a zip archive, always through memory.
 
-use crate::archive::ShapefileParts;
+use crate::archive::{ReadLimits, ShapefileParts, read_capped};
 use agis_core::geo_types::{
     Geometry, LineString, MultiLineString, MultiPoint, MultiPolygon, Polygon,
 };
@@ -19,20 +19,16 @@ pub(crate) struct Read {
 }
 
 /// Reads the parts of a Shapefile that sit next to `shp` on disk.
-pub(crate) fn parts_from_disk(shp: &Path) -> Result<ShapefileParts> {
-    let read = |ext: &str| -> Result<Option<Vec<u8>>> {
+pub(crate) fn parts_from_disk(shp: &Path, limits: ReadLimits) -> Result<ShapefileParts> {
+    // One budget for the .shp and its sidecars together.
+    let mut budget = limits.max_bytes;
+    let shp_bytes = read_capped(shp, &mut budget, limits)?;
+    let mut read = |ext: &str| -> Result<Option<Vec<u8>>> {
         // Sidecar extensions may be lower or upper case.
         for e in [ext.to_string(), ext.to_ascii_uppercase()] {
             let p = shp.with_extension(&e);
-            match std::fs::read(&p) {
-                Ok(b) => return Ok(Some(b)),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    return Err(Error::Read {
-                        path: p.display().to_string(),
-                        message: e.to_string(),
-                    });
-                }
+            if p.is_file() {
+                return read_capped(&p, &mut budget, limits).map(Some);
             }
         }
         Ok(None)
@@ -43,10 +39,7 @@ pub(crate) fn parts_from_disk(shp: &Path) -> Result<ShapefileParts> {
             .and_then(|s| s.to_str())
             .unwrap_or("layer")
             .to_string(),
-        shp: std::fs::read(shp).map_err(|e| Error::Read {
-            path: shp.display().to_string(),
-            message: e.to_string(),
-        })?,
+        shp: shp_bytes,
         shx: read("shx")?,
         dbf: read("dbf")?,
         prj: read("prj")?,

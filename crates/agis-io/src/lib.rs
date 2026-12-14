@@ -16,7 +16,7 @@ mod format_geojson;
 mod format_shp;
 mod output;
 
-pub use archive::ArchiveLimits;
+pub use archive::{DEFAULT_MAX_BYTES, ReadLimits};
 pub use crs::{CrsInfo, reproject, reproject_in_place};
 pub use format_csv::CsvColumns;
 pub use output::WritePolicy;
@@ -80,7 +80,8 @@ pub struct OpenOptions {
     pub csv: CsvColumns,
     /// Text encoding of a Shapefile's `.dbf` when it has no `.cpg`, such as `windows-1257`.
     pub encoding: Option<String>,
-    pub archive_limits: ArchiveLimits,
+    /// Size limits for files and archives (issue #3).
+    pub limits: ReadLimits,
 }
 
 /// A layer read from a file, with what the agent should know about how it was read.
@@ -123,7 +124,9 @@ fn locate(path: &Path) -> Result<Source> {
             return Ok(Source::Zip(zip.to_path_buf(), Some(inner)));
         }
     }
-    let message = if path.is_dir() {
+    let message = if path.exists() && !path.is_dir() {
+        "not a regular file (a device, pipe or socket); give a data file".to_string()
+    } else if path.is_dir() {
         "it is a directory; give a file inside it".to_string()
     } else {
         let cwd = std::env::current_dir()
@@ -144,11 +147,8 @@ fn stem(path: &Path) -> String {
         .to_string()
 }
 
-fn read_file(path: &Path) -> Result<Vec<u8>> {
-    std::fs::read(path).map_err(|e| Error::Read {
-        path: path.display().to_string(),
-        message: e.to_string(),
-    })
+fn read_file(path: &Path, limits: ReadLimits) -> Result<Vec<u8>> {
+    archive::read_capped(path, &mut limits.max_bytes.clone(), limits)
 }
 
 /// Reads a file into a layer, with options and warnings.
@@ -158,7 +158,7 @@ pub fn open_with(path: &Path, opts: &OpenOptions) -> Result<Opened> {
     // without a warning (GeoJSON by definition, CSV with lon/lat columns).
     let (mut layer, format, declared, wgs84_by_default, has_geometry) = match locate(path)? {
         Source::File(p, Format::GeoJson) => {
-            let text = String::from_utf8(read_file(&p)?).map_err(|_| Error::Read {
+            let text = String::from_utf8(read_file(&p, opts.limits)?).map_err(|_| Error::Read {
                 path: p.display().to_string(),
                 message: "GeoJSON must be UTF-8 text".into(),
             })?;
@@ -168,18 +168,18 @@ pub fn open_with(path: &Path, opts: &OpenOptions) -> Result<Opened> {
             (r.layer, Format::GeoJson, r.declared_crs, true, has)
         }
         Source::File(p, Format::Csv) => {
-            let r = format_csv::read(&read_file(&p)?, &p, stem(&p), &opts.csv)?;
+            let r = format_csv::read(&read_file(&p, opts.limits)?, &p, stem(&p), &opts.csv)?;
             warnings.extend(r.warnings);
             (r.layer, Format::Csv, None, r.lon_lat, r.has_geometry)
         }
         Source::File(p, Format::Shapefile) => {
-            let parts = format_shp::parts_from_disk(&p)?;
+            let parts = format_shp::parts_from_disk(&p, opts.limits)?;
             let r = format_shp::read(parts, &p, opts.encoding.as_deref())?;
             warnings.extend(r.warnings);
             (r.layer, Format::Shapefile, r.declared_crs, false, true)
         }
         Source::Zip(zip, inner) => {
-            let parts = archive::read_shapefile(&zip, inner.as_deref(), opts.archive_limits)?;
+            let parts = archive::read_shapefile(&zip, inner.as_deref(), opts.limits)?;
             let r = format_shp::read(parts, &zip, opts.encoding.as_deref())?;
             warnings.extend(r.warnings);
             (r.layer, Format::Shapefile, r.declared_crs, false, true)
@@ -312,6 +312,16 @@ pub fn export_with(layer: &Layer, path: &Path, opts: &ExportOptions) -> Result<E
             )?,
         )],
         Format::Shapefile => {
+            if !path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("shp"))
+            {
+                warnings.push(format!(
+                    "a Shapefile is written as `{}` and its sidecar files, whatever the \
+                     extension given",
+                    path.with_extension("shp").display()
+                ));
+            }
             let (files, w) = format_shp::write(layer)?;
             warnings.extend(w);
             files

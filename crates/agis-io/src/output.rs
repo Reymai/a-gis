@@ -1,5 +1,5 @@
 //! Writing files on behalf of an agent (issue #3): only inside an allowed directory when one
-//! is set, never over an existing file unless asked, and all files of a dataset or none.
+//! is set, never over an existing file unless asked, and without leaving partial datasets.
 
 use agis_core::{Error, Result};
 use std::path::{Path, PathBuf};
@@ -76,26 +76,88 @@ fn check(path: &Path, policy: &WritePolicy) -> Result<PathBuf> {
     }
 }
 
-/// Writes several files as one dataset (a Shapefile is up to five). Every path is checked
-/// before anything is written; each file goes to a temporary name first and is renamed into
-/// place, so a failure never leaves a half-written file under the final name.
+/// Writes several files as one dataset (a Shapefile is up to five).
+///
+/// Every path is checked before anything is written. Each file is first written under a
+/// temporary name created exclusively (`create_new`, so a link planted at that name is not
+/// followed), then moved into place. Without `overwrite` the move is a hard link, which fails if
+/// the target appeared after the check, instead of a rename that would replace it. If a move
+/// fails, the temporary files and the files this call created are removed; files replaced with
+/// `overwrite` cannot be brought back.
 /// Returns the total number of bytes written.
 pub(crate) fn write_files(files: &[(PathBuf, Vec<u8>)], policy: &WritePolicy) -> Result<u64> {
+    use std::io::Write;
     let targets = files
         .iter()
         .map(|(p, _)| check(p, policy))
         .collect::<Result<Vec<_>>>()?;
-    let mut total = 0;
+
+    let mut tmps: Vec<PathBuf> = Vec::with_capacity(files.len());
+    let cleanup = |paths: &[PathBuf]| {
+        for p in paths {
+            let _ = std::fs::remove_file(p);
+        }
+    };
     for ((path, bytes), target) in files.iter().zip(&targets) {
         let mut tmp = target.clone().into_os_string();
         tmp.push(".agis-tmp");
         let tmp = PathBuf::from(tmp);
-        std::fs::write(&tmp, bytes).map_err(|e| write_err(path, e.to_string()))?;
-        std::fs::rename(&tmp, target).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            write_err(path, e.to_string())
-        })?;
-        total += bytes.len() as u64;
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()));
+        if let Err(e) = written {
+            let err = if e.kind() == std::io::ErrorKind::AlreadyExists {
+                Error::Refused(format!(
+                    "the temporary file `{}` already exists (left by another writer?); remove \
+                     it and try again",
+                    tmp.display()
+                ))
+            } else {
+                // Only remove the temporary file if this call created it.
+                let _ = std::fs::remove_file(&tmp);
+                write_err(path, e.to_string())
+            };
+            cleanup(&tmps);
+            return Err(err);
+        }
+        tmps.push(tmp);
     }
-    Ok(total)
+
+    let mut placed: Vec<PathBuf> = vec![];
+    for (i, ((path, _), target)) in files.iter().zip(&targets).enumerate() {
+        let tmp = &tmps[i];
+        let moved = if policy.overwrite {
+            std::fs::rename(tmp, target).map_err(|e| write_err(path, e.to_string()))
+        } else {
+            match std::fs::hard_link(tmp, target) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(tmp);
+                    Ok(())
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    Err(Error::Refused(format!(
+                        "`{}` appeared while writing; pass overwrite (CLI: --overwrite) or \
+                         choose another path",
+                        path.display()
+                    )))
+                }
+                // File systems without hard links: check again and rename.
+                Err(_) if std::fs::symlink_metadata(target).is_ok() => Err(Error::Refused(
+                    format!("`{}` appeared while writing", path.display()),
+                )),
+                Err(_) => std::fs::rename(tmp, target).map_err(|e| write_err(path, e.to_string())),
+            }
+        };
+        if let Err(e) = moved {
+            cleanup(&tmps[i..]);
+            if !policy.overwrite {
+                cleanup(&placed);
+            }
+            return Err(e);
+        }
+        placed.push(target.clone());
+    }
+    Ok(files.iter().map(|(_, b)| b.len() as u64).sum())
 }
