@@ -442,3 +442,104 @@ fn geographic_layers_get_geodesic_measures() {
         .unwrap();
     assert!((a / 1e6 - 12_308.8).abs() < 1.0, "{a}");
 }
+
+#[test]
+fn a_failed_pipeline_leaves_the_session_as_it_was() {
+    let mut s = example_session();
+    let before: Vec<String> = s.ids().map(String::from).collect();
+    let e = err(
+        &mut s,
+        json!({"steps": [
+            {"op": "buffer", "input": "shops", "distance": 100, "as": "rings"},
+            {"op": "area", "input": "rings", "as": "rings_area"},
+            {"op": "filter", "input": "rings_area", "where": "nope > 1"}
+        ]}),
+    );
+    assert!(e.contains("step 3"), "{e}");
+    let after: Vec<String> = s.ids().map(String::from).collect();
+    assert_eq!(before, after);
+}
+
+#[test]
+fn an_empty_result_still_works_with_the_next_step() {
+    let mut s = example_session();
+    let answer = run(
+        &mut s,
+        json!({"steps": [
+            {"op": "filter", "input": "shops", "where": "brand = 'nobody'", "as": "none"},
+            {"op": "filter", "input": "none", "where": "brand = 'x'", "as": "still_none"},
+            {"op": "spatial_join", "input": "zones", "join": "none", "fields": ["brand"], "as": "z"}
+        ]}),
+    )
+    .unwrap();
+    assert!(
+        answer["layers"][0]["warnings"]
+            .to_string()
+            .contains("no feature of `shops` matches"),
+        "{answer}"
+    );
+    assert_eq!(answer["layers"][1]["features"], 0);
+    assert_eq!(answer["layers"][2]["features"], 3);
+}
+
+#[test]
+fn a_number_used_as_a_condition_is_reported() {
+    let mut s = example_session();
+    let answer = run(
+        &mut s,
+        json!({"steps": [
+            {"op": "area", "input": "zones", "as": "za"},
+            {"op": "filter", "input": "za", "where": "area_m2", "as": "f"}
+        ]}),
+    )
+    .unwrap();
+    assert_eq!(answer["layers"][1]["features"], 0);
+    let w = answer["layers"][1]["warnings"].to_string();
+    assert!(
+        w.contains("3 feature(s) were left out") && w.contains("`area_m2`"),
+        "{w}"
+    );
+}
+
+#[test]
+fn two_outputs_to_one_file_are_refused_before_any_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = example_session();
+    let opts = RunOptions {
+        files: Some(agis_ops::FileAccess {
+            base_dir: dir.path().to_path_buf(),
+            read: Default::default(),
+            write: Default::default(),
+        }),
+        ..Default::default()
+    };
+    for outputs in [
+        json!({"shops": "a.geojson", "zones": "A.geojson"}),
+        json!({"shops": "a.shp", "zones": {"path": "a.dbf", "format": "shapefile"}}),
+    ] {
+        let pipeline = json!({"steps": [{"op": "bbox", "input": "shops"}], "outputs": outputs});
+        let e = agis_ops::run(&pipeline, &mut s, &opts)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("write the same file"), "{e}");
+    }
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn row_limits_apply_while_matching() {
+    let mut s = example_session();
+    let opts = RunOptions {
+        limits: Limits { max_features: 1000 },
+        ..Default::default()
+    };
+    let e = agis_ops::run(
+        &json!({"steps": [{"op": "spatial_join", "input": "addresses", "join": "zones",
+                           "predicate": "within_distance", "distance": 100000, "how": "all"}]}),
+        &mut s,
+        &opts,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("more than the limit of 1000"), "{e}");
+}

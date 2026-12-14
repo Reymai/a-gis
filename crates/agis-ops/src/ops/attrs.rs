@@ -23,15 +23,46 @@ pub(crate) struct FilterParams {
 
 pub(crate) fn filter(p: FilterParams, ctx: &mut Ctx) -> Result<Layer> {
     let layer = ctx.layer(&p.input)?;
-    let expr = Expr::parse(&p.condition, &field_names(layer))?;
-    let keep = par::map(&layer.features, |_, f| expr.matches(&f.properties));
-    let features = layer
+    // An empty layer has no fields to check names against; its result is empty anyway.
+    let fields = field_names(layer);
+    let checked = (!layer.features.is_empty()).then_some(fields.as_slice());
+    let expr = Expr::parse_checked(&p.condition, checked)?;
+    let keep = par::map(&layer.features, |_, f| {
+        (
+            expr.matches(&f.properties),
+            !expr.non_boolean_flags(&f.properties).is_empty(),
+        )
+    });
+    let unclear = keep.iter().filter(|(_, bad)| *bad).count();
+    if unclear > 0 {
+        let names: Vec<String> = layer
+            .features
+            .iter()
+            .flat_map(|f| expr.non_boolean_flags(&f.properties))
+            .map(|n| format!("`{n}`"))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        ctx.warn(format!(
+            "{unclear} feature(s) were left out because {} holds a number or text, not true or \
+             false, where a condition belongs; compare it instead, e.g. `n != 0` or \
+             `flag = 'true'`",
+            names.join(", ")
+        ));
+    }
+    let features: Vec<Feature> = layer
         .features
         .iter()
         .zip(keep)
-        .filter(|(_, k)| *k)
+        .filter(|(_, (k, _))| *k)
         .map(|(f, _)| f.clone())
         .collect();
+    if features.is_empty() && !layer.features.is_empty() {
+        ctx.warn(format!(
+            "no feature of `{}` matches; the result is empty",
+            layer.id
+        ));
+    }
     Ok(layer_like(layer, features))
 }
 

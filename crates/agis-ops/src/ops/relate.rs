@@ -65,6 +65,54 @@ fn test(pred: Predicate, g: &Geometry<f64>, other: &Geometry<f64>, d: f64) -> bo
     }
 }
 
+/// The features of the join layer that `f` matches: at most two with `first` (enough to know
+/// whether there were several).
+fn join_one(
+    f: &Feature,
+    pred: Predicate,
+    d: f64,
+    first: bool,
+    index: &Index,
+    prepared: &[Option<PreparedArea>],
+) -> Vec<usize> {
+    let Some(g) = &f.geometry else { return vec![] };
+    let mut out = vec![];
+    if let (Geometry::Point(pt), Predicate::Intersects | Predicate::Within) = (g, pred) {
+        for e in index.at_point(pt.0) {
+            let hit = match &prepared[e.idx] {
+                Some(area) => match area.locate(pt.0) {
+                    Pos::Inside => true,
+                    Pos::Boundary => pred == Predicate::Intersects,
+                    Pos::Outside => false,
+                },
+                None => test(pred, g, e.geom, d),
+            };
+            if hit {
+                out.push(e.idx);
+                if first {
+                    // One more is enough to know whether the point matched several.
+                    if out.len() > 1 {
+                        break;
+                    }
+                }
+            }
+        }
+        return out;
+    }
+    let Some(env) = envelope(g) else {
+        return vec![];
+    };
+    for e in index.candidates(&expand(&env, d)) {
+        if test(pred, g, e.geom, d) {
+            out.push(e.idx);
+            if first && out.len() > 1 {
+                break;
+            }
+        }
+    }
+    out
+}
+
 pub(crate) fn spatial_join(p: JoinParams, ctx: &mut Ctx) -> Result<Layer> {
     let a = ctx.layer(&p.input)?;
     let b = align(a, ctx.layer(&p.join)?, &mut ctx.warnings)?;
@@ -99,55 +147,23 @@ pub(crate) fn spatial_join(p: JoinParams, ctx: &mut Ctx) -> Result<Layer> {
     });
     let first = p.how == How::First;
     let pred = p.predicate;
+    let budget = ctx.row_budget();
+    let keep_unmatched = p.keep_unmatched;
     let matches: Vec<Vec<usize>> = par::map(&a.features, |_, f| {
-        let Some(g) = &f.geometry else { return vec![] };
-        let mut out = vec![];
-        if let (Geometry::Point(pt), Predicate::Intersects | Predicate::Within) = (g, pred) {
-            for e in index.at_point(pt.0) {
-                let hit = match &prepared[e.idx] {
-                    Some(area) => match area.locate(pt.0) {
-                        Pos::Inside => true,
-                        Pos::Boundary => pred == Predicate::Intersects,
-                        Pos::Outside => false,
-                    },
-                    None => test(pred, g, e.geom, d),
-                };
-                if hit {
-                    out.push(e.idx);
-                    if first {
-                        // One more is enough to know whether the point matched several.
-                        if out.len() > 1 {
-                            break;
-                        }
-                    }
-                }
-            }
-            return out;
-        }
-        let Some(env) = envelope(g) else {
+        if budget.exhausted() {
             return vec![];
-        };
-        for e in index.candidates(&expand(&env, d)) {
-            if test(pred, g, e.geom, d) {
-                out.push(e.idx);
-                if first && out.len() > 1 {
-                    break;
-                }
-            }
         }
-        out
-    });
-    let several = matches.iter().filter(|m| m.len() > 1).count();
-    let unmatched = matches.iter().filter(|m| m.is_empty()).count();
-    let rows: usize = matches
-        .iter()
-        .map(|m| match (m.len(), first) {
-            (0, _) => usize::from(p.keep_unmatched),
+        let out = join_one(f, pred, d, first, &index, &prepared);
+        budget.take(match (out.len(), first) {
+            (0, _) => usize::from(keep_unmatched),
             (_, true) => 1,
             (n, false) => n,
-        })
-        .sum();
-    ctx.check_count(rows, "`spatial_join`")?;
+        });
+        out
+    });
+    budget.check("`spatial_join`")?;
+    let several = matches.iter().filter(|m| m.len() > 1).count();
+    let unmatched = matches.iter().filter(|m| m.is_empty()).count();
     let pairs: Vec<(usize, &Vec<usize>)> = matches.iter().enumerate().collect();
     let features: Vec<Vec<Feature>> = par::map(&pairs, |_, (i, m)| {
         let f = &a.features[*i];
@@ -250,21 +266,24 @@ pub(crate) fn nearest(p: NearestParams, ctx: &mut Ctx) -> Result<Layer> {
     let (dist_field, rank_field) = ("nearest_distance", "nearest_rank");
     warn_replaced(a, &[dist_field, rank_field], ctx);
     let index = Index::new(&b.features);
-    let found: Vec<Vec<(usize, f64)>> = par::map(&a.features, |_, f| match &f.geometry {
-        Some(g) => index.nearest(g, p.k, max),
-        None => vec![],
+    let budget = ctx.row_budget();
+    let found: Vec<Vec<(usize, f64)>> = par::map(&a.features, |_, f| {
+        if budget.exhausted() {
+            return vec![];
+        }
+        let near = match &f.geometry {
+            Some(g) => index.nearest(g, p.k, max),
+            None => vec![],
+        };
+        budget.take(if near.is_empty() {
+            usize::from(p.keep_unmatched)
+        } else {
+            near.len()
+        });
+        near
     });
-    let rows: usize = found
-        .iter()
-        .map(|n| {
-            if n.is_empty() {
-                usize::from(p.keep_unmatched)
-            } else {
-                n.len()
-            }
-        })
-        .sum();
-    ctx.check_count(rows, "`nearest`")?;
+    budget.check("`nearest`")?;
+    let rows = found.iter().map(|n| n.len().max(1)).sum();
     let unmatched = found.iter().filter(|n| n.is_empty()).count();
     let mut features = Vec::with_capacity(rows);
     for (f, near) in a.features.iter().zip(&found) {

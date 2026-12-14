@@ -238,8 +238,25 @@ fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
 }
 
 /// Runs a pipeline on `session` and returns the answer of `run`: the new layers with a
-/// summary of each, the files written, and warnings.
+/// summary of each, the files written, and warnings. When it fails, the layers it added (its
+/// inputs and the results of earlier steps) are removed again, so the session is as before.
 pub fn run(pipeline: &Value, session: &mut Session, opts: &RunOptions) -> Result<Value> {
+    let before: std::collections::HashSet<String> = session.ids().map(String::from).collect();
+    let result = run_steps(pipeline, session, opts);
+    if result.is_err() {
+        let added: Vec<String> = session
+            .ids()
+            .filter(|id| !before.contains(*id))
+            .map(String::from)
+            .collect();
+        for id in added {
+            let _ = session.remove(&id);
+        }
+    }
+    result
+}
+
+fn run_steps(pipeline: &Value, session: &mut Session, opts: &RunOptions) -> Result<Value> {
     let top = take_object(pipeline, "the pipeline")?;
     check_keys(
         &top,
@@ -327,6 +344,32 @@ pub fn run(pipeline: &Value, session: &mut Session, opts: &RunOptions) -> Result
             )));
         }
         out_plans.push(plan_output(name, spec, f)?);
+    }
+    // Two outputs to one file would fail (or overwrite) after the first was written. Compare
+    // case-insensitively (macOS and Windows) and by stem for Shapefiles, whose sidecar files
+    // share it.
+    let mut targets: HashMap<String, &str> = HashMap::new();
+    for plan in &out_plans {
+        let key = plan
+            .path
+            .with_extension("")
+            .to_string_lossy()
+            .to_lowercase();
+        let ext = plan
+            .path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let shp = matches!(plan.opts.format, Some(Format::Shapefile))
+            || (plan.opts.format.is_none() && matches!(ext.as_str(), "shp" | "dbf" | "shx"));
+        let key = if shp { key } else { format!("{key}.{ext}") };
+        if let Some(other) = targets.insert(key, &plan.name) {
+            return Err(invalid(format!(
+                "outputs `{other}` and `{}` write the same file `{}`; give each its own path",
+                plan.name,
+                plan.path.display()
+            )));
+        }
     }
 
     let mut names: HashMap<String, String> = HashMap::new();

@@ -190,7 +190,11 @@ pub(crate) fn field_names(layer: &Layer) -> Vec<String> {
 }
 
 /// Checks that every named field exists in the layer.
+/// An empty layer passes: it has no features to name its fields, and nothing to process.
 pub(crate) fn check_fields(layer: &Layer, names: &[String], param: &str) -> Result<()> {
+    if layer.features.is_empty() {
+        return Ok(());
+    }
     let have = field_names(layer);
     for n in names {
         if !have.contains(n) {

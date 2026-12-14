@@ -221,6 +221,12 @@ fn run_reports_bad_pipelines() {
     assert!(stderr(&out).contains("not valid JSON"), "{}", stderr(&out));
     let out = agis(&["run", "missing.json"]);
     assert_eq!(out.status.code(), Some(1));
+    // Over 1 MiB, cut inside a two-byte letter: the size is the error, not the UTF-8.
+    let big = format!("{{\"description\": \"{}\"}}", "ā".repeat(600_000));
+    std::fs::write(&file, big).unwrap();
+    let out = agis(&["run", file.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("at most 1024 KB"), "{}", stderr(&out));
 }
 
 #[test]

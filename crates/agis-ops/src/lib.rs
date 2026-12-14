@@ -243,7 +243,10 @@ pub const CATALOG: &[OpDoc] = &[
         params: &[
             INPUT,
             ("table", "layer whose rows are joined (required)"),
-            ("on", "key field both have; or left_on and right_on"),
+            (
+                "on",
+                "key field both have; or left_on and right_on. Keys match as text: 15 matches \"15\" but not \"15.0\" or \"015\"",
+            ),
             ("fields", "table fields to copy (default all but the key)"),
             ("prefix", "put before copied field names (default none)"),
             (

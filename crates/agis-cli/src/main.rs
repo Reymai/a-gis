@@ -144,28 +144,28 @@ fn run_pipeline(path: &Path, overwrite: bool, max_mb: u64) -> agis_core::Result<
         path: from.clone(),
         message,
     };
-    let (text, base_dir) = if path == Path::new("-") {
-        let mut text = String::new();
+    // Bytes first, so a pipeline cut at the size limit is reported as too large and not as
+    // broken UTF-8.
+    let mut bytes = Vec::new();
+    let base_dir = if path == Path::new("-") {
         std::io::stdin()
             .take(MAX_PIPELINE_BYTES + 1)
-            .read_to_string(&mut text)
+            .read_to_end(&mut bytes)
             .map_err(|e| read_err(e.to_string()))?;
-        (text, std::env::current_dir().unwrap_or_default())
+        std::env::current_dir().unwrap_or_default()
     } else {
-        let file = std::fs::File::open(path).map_err(|e| read_err(e.to_string()))?;
-        let mut text = String::new();
-        file.take(MAX_PIPELINE_BYTES + 1)
-            .read_to_string(&mut text)
+        std::fs::File::open(path)
+            .and_then(|f| f.take(MAX_PIPELINE_BYTES + 1).read_to_end(&mut bytes))
             .map_err(|e| read_err(e.to_string()))?;
-        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        (text, dir)
+        path.parent().map(Path::to_path_buf).unwrap_or_default()
     };
-    if text.len() as u64 > MAX_PIPELINE_BYTES {
+    if bytes.len() as u64 > MAX_PIPELINE_BYTES {
         return Err(read_err(format!(
             "a pipeline is at most {} KB; put data in input files, not in the pipeline",
             MAX_PIPELINE_BYTES >> 10
         )));
     }
+    let text = String::from_utf8(bytes).map_err(|e| read_err(format!("not UTF-8 text: {e}")))?;
     let pipeline: Value =
         serde_json::from_str(&text).map_err(|e| read_err(format!("not valid JSON: {e}")))?;
     let opts = agis_ops::RunOptions {

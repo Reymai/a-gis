@@ -209,17 +209,38 @@ impl PreparedArea {
             }
         }
         let bbox = agis_core::geom::bbox([g])?;
-        let n_bands = (edges.len() / 2).clamp(1, 1 << 16);
+        // About one band per two edges. An edge is listed in every band it crosses, so tall
+        // edges (a comb of long teeth) would make that edges × bands entries: halve the bands
+        // until the lists hold at most 8 entries per edge, which bounds memory by the input.
         let height = bbox[3] - bbox[1];
+        let mut n_bands = (edges.len() / 2).clamp(1, 1 << 16);
+        let budget = 8 * edges.len() + n_bands;
+        let span = |n: usize, lo: f64, hi: f64| -> (usize, usize) {
+            let h = if height > 0.0 { height / n as f64 } else { 1.0 };
+            let band = |y: f64| (((y - bbox[1]) / h) as usize).min(n - 1);
+            (band(lo), band(hi))
+        };
+        while n_bands > 1 {
+            let total: usize = edges
+                .iter()
+                .map(|(a, b)| {
+                    let (lo, hi) = span(n_bands, a.y.min(b.y), a.y.max(b.y));
+                    hi - lo + 1
+                })
+                .sum();
+            if total <= budget {
+                break;
+            }
+            n_bands /= 2;
+        }
         let band_h = if height > 0.0 {
             height / n_bands as f64
         } else {
             1.0
         };
         let mut bands = vec![Vec::new(); n_bands];
-        let band = |y: f64| (((y - bbox[1]) / band_h) as usize).min(n_bands - 1);
         for (i, (a, b)) in edges.iter().enumerate() {
-            let (lo, hi) = (band(a.y.min(b.y)), band(a.y.max(b.y)));
+            let (lo, hi) = span(n_bands, a.y.min(b.y), a.y.max(b.y));
             for list in &mut bands[lo..=hi] {
                 list.push(i as u32);
             }
@@ -263,7 +284,7 @@ impl PreparedArea {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agis_core::geo_types::{coord, polygon};
+    use agis_core::geo_types::{Polygon, coord, polygon};
     use geo::{CoordinatePosition, coordinate_position::CoordPos};
 
     #[test]
@@ -285,5 +306,33 @@ mod tests {
                 assert_eq!(prep.locate(c), expected, "{c:?}");
             }
         }
+    }
+
+    #[test]
+    fn tall_edges_keep_memory_bounded() {
+        // A comb of 30 000 teeth 1 000 units tall: with one band per two edges every tooth
+        // would be listed in every band (about 1.8 billion entries).
+        let teeth = 30_000;
+        let mut ring = vec![coord! {x: 0., y: -1.}];
+        for i in 0..teeth {
+            let x = i as f64 * 2.0;
+            ring.extend([
+                coord! {x: x, y: 1000.},
+                coord! {x: x + 1., y: 1000.},
+                coord! {x: x + 1., y: 0.},
+                coord! {x: x + 2., y: 0.},
+            ]);
+        }
+        ring.push(coord! {x: teeth as f64 * 2.0, y: -1.});
+        let g = Geometry::Polygon(Polygon::new(LineString(ring), vec![]));
+        let prep = PreparedArea::new(&g).unwrap();
+        let entries: usize = prep.bands.iter().map(Vec::len).sum();
+        assert!(
+            entries <= 8 * prep.edges.len() + prep.bands.len(),
+            "{entries}"
+        );
+        assert_eq!(prep.locate(coord! {x: 0.5, y: 500.}), Pos::Inside);
+        assert_eq!(prep.locate(coord! {x: 1.5, y: 500.}), Pos::Outside);
+        assert_eq!(prep.locate(coord! {x: 1.5, y: -0.5}), Pos::Inside);
     }
 }

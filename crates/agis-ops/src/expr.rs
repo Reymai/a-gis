@@ -10,7 +10,8 @@
 //! `[NOT] IN (...)`, `[NOT] LIKE` / `ILIKE` with `%` and `_`, `[NOT] BETWEEN a AND b`, and the
 //! functions `lower`, `upper`, `length`, `abs`, `round`. Comparisons with NULL are unknown, as in
 //! SQL, and `filter` keeps only features where the expression is true. Text that looks like a
-//! number compares as a number with numbers.
+//! number compares as a number with numbers. Only true and false are conditions: a number or
+//! text where one belongs (`WHERE n`) is unknown, never kept, and `filter` warns about it.
 
 use agis_core::{Error, Result};
 use serde_json::{Map, Value};
@@ -394,11 +395,19 @@ fn describe(t: &Tok) -> String {
 #[derive(Debug, Clone)]
 pub struct Expr {
     root: Node,
+    /// Fields used directly as conditions (`NOT closed`): they must hold true or false.
+    flags: Vec<String>,
 }
 
 impl Expr {
     /// Parses `src`; every field it names must be in `fields`.
     pub fn parse(src: &str, fields: &[String]) -> Result<Expr> {
+        Self::parse_checked(src, Some(fields))
+    }
+
+    /// Parses `src`, checking field names only when `fields` is given (an empty layer has no
+    /// fields to check against).
+    pub fn parse_checked(src: &str, fields: Option<&[String]>) -> Result<Expr> {
         if src.len() > MAX_LEN {
             return Err(err(format!("longer than {MAX_LEN} bytes")));
         }
@@ -420,6 +429,7 @@ impl Expr {
         let mut names = vec![];
         collect_fields(&root, &mut names);
         for n in names {
+            let Some(fields) = fields else { break };
             if !fields.iter().any(|f| f == n) {
                 let hint = match fields.iter().find(|f| f.eq_ignore_ascii_case(n)) {
                     Some(f) => format!("did you mean `{f}`? Names are case-sensitive"),
@@ -431,12 +441,27 @@ impl Expr {
                 )));
             }
         }
-        Ok(Expr { root })
+        let mut flags = vec![];
+        check_condition(&root, &mut flags)?;
+        flags.sort();
+        flags.dedup();
+        Ok(Expr { root, flags })
     }
 
     /// True when the expression is true for these attributes (unknown counts as false).
     pub fn matches(&self, props: &Map<String, Value>) -> bool {
         matches!(eval(&self.root, props), Val::Bool(true))
+    }
+
+    /// The fields used directly as conditions that hold something other than true, false or
+    /// NULL here. Such a value is unknown, like NULL, so the feature is not kept by `x` nor by
+    /// `NOT x`; `filter` reports it.
+    pub fn non_boolean_flags<'a>(&'a self, props: &Map<String, Value>) -> Vec<&'a str> {
+        self.flags
+            .iter()
+            .filter(|f| !matches!(props.get(*f), None | Some(Value::Null | Value::Bool(_))))
+            .map(String::as_str)
+            .collect()
     }
 }
 
@@ -511,12 +536,42 @@ fn compare(a: &Val, b: &Val) -> Option<std::cmp::Ordering> {
     }
 }
 
+/// Only true and false are truth values. Anything else used as a condition is unknown, so
+/// `x` and `NOT x` agree that the feature is not kept.
 fn truth(v: &Val) -> Option<bool> {
     match v {
         Val::Bool(b) => Some(*b),
-        Val::Null => None,
-        Val::Num(n) => Some(*n != 0.0),
-        Val::Str(s) => Some(!s.is_empty()),
+        _ => None,
+    }
+}
+
+/// Refuses a number or text where a condition belongs (`WHERE n`, `a AND 'x'`), and collects
+/// the fields used directly as conditions, whose values are checked while filtering.
+fn check_condition(n: &Node, flags: &mut Vec<String>) -> Result<()> {
+    match n {
+        Node::Lit(Val::Bool(_) | Val::Null) => Ok(()),
+        Node::Field(f) => {
+            flags.push(f.clone());
+            Ok(())
+        }
+        Node::Unary("NOT", a) => check_condition(a, flags),
+        Node::Binary("AND" | "OR", a, b) => {
+            check_condition(a, flags)?;
+            check_condition(b, flags)
+        }
+        Node::Binary("+" | "-" | "*" | "/" | "%", ..) | Node::Unary(..) => Err(err(
+            "a calculation is used as a condition; compare it, e.g. `area_m2 / 10000 > 5`",
+        )),
+        Node::Binary(..) | Node::IsNull(..) | Node::In(..) | Node::Like(..) | Node::Between(..) => {
+            Ok(())
+        }
+        Node::Lit(_) => Err(err(
+            "a number or text is used as a condition; compare a field with it, e.g. `n != 0` \
+             or `kind = 'shop'`",
+        )),
+        Node::Call(name, _) => Err(err(format!(
+            "`{name}(...)` gives a value, not a condition; compare it, e.g. `{name}(x) > 0`"
+        ))),
     }
 }
 
@@ -724,6 +779,28 @@ mod tests {
         assert!(e("foo(1)").contains("unknown function"));
         assert!(e(&"(".repeat(200)).contains("nested"));
         assert!(e(&"a".repeat(MAX_LEN + 1)).contains("longer"));
+        assert!(e("1").contains("compare a field"));
+        assert!(e("Pop AND 'x'").contains("compare a field"));
+        assert!(e("Pop + 1").contains("calculation"));
+        assert!(e("lower(name)").contains("not a condition"));
+    }
+
+    #[test]
+    fn only_true_and_false_are_conditions() {
+        let fields = vec!["n".to_string(), "t".to_string(), "b".to_string()];
+        let x = |s: &str| Expr::parse(s, &fields).unwrap();
+        for (n, t) in [(json!(1), json!("true")), (json!(0), json!("false"))] {
+            let p = props(json!({"n": n, "t": t, "b": true}));
+            // A number or text where a condition belongs is unknown both ways, and reported.
+            for src in ["n", "NOT n", "t", "NOT t"] {
+                assert!(!x(src).matches(&p), "{src} on {p:?}");
+                assert_eq!(x(src).non_boolean_flags(&p).len(), 1, "{src}");
+            }
+            assert!(x("b").matches(&p) && !x("NOT b").matches(&p));
+            assert!(x("b").non_boolean_flags(&p).is_empty());
+        }
+        // An empty layer has no fields to check against.
+        assert!(Expr::parse_checked("anything > 1", None).is_ok());
     }
 
     #[test]

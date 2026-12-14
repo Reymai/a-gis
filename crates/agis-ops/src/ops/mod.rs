@@ -63,6 +63,44 @@ impl<'a> Ctx<'a> {
         }
         Ok(())
     }
+
+    /// Counts result rows while they are produced by parallel work, so a step that would
+    /// exceed the feature limit stops early instead of first filling memory.
+    pub fn row_budget(&self) -> RowBudget {
+        RowBudget {
+            produced: std::sync::atomic::AtomicUsize::new(0),
+            limit: self.limits.max_features,
+        }
+    }
+}
+
+pub(crate) struct RowBudget {
+    produced: std::sync::atomic::AtomicUsize,
+    limit: usize,
+}
+
+impl RowBudget {
+    /// Adds `n` rows; past the limit, `exhausted` tells the workers to stop.
+    pub fn take(&self, n: usize) {
+        self.produced
+            .fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn exhausted(&self) -> bool {
+        self.produced.load(std::sync::atomic::Ordering::Relaxed) > self.limit
+    }
+
+    /// The refusal for a step that passed the limit.
+    pub fn check(&self, what: &str) -> Result<()> {
+        if self.exhausted() {
+            return Err(Error::Refused(format!(
+                "{what} would give more than the limit of {} features; filter the input or \
+                 split the work",
+                self.limit
+            )));
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn params<T: DeserializeOwned>(op: &str, p: Map<String, Value>) -> Result<T> {
