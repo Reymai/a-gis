@@ -6,7 +6,7 @@ Inputs for the five MVP scenarios and the reference results the engine must matc
 
 | File | What | Source | Licence |
 |---|---|---|---|
-| `source/riga_apkaimes_wgs84.geojson` | 58 Riga neighbourhoods (apkaimes), real boundaries | Riga City open data, `Apkaimes_shp_05_03_15.zip` on opendata.riga.lv, converted to WGS84 by [art-licis/riga-geojson-neighbourhoods](https://github.com/art-licis/riga-geojson-neighbourhoods) | Riga open data; **confirm the licence before the repository goes public** |
+| `source/riga_apkaimes_wgs84.geojson` | 58 Riga neighbourhoods (apkaimes), real boundaries | Riga City open data, `Apkaimes_shp_05_03_15.zip` on opendata.riga.lv, converted to WGS84 by [art-licis/riga-geojson-neighbourhoods](https://github.com/art-licis/riga-geojson-neighbourhoods) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), © Rīgas dome (Riga City Council), [data.gov.lv dataset `rigas_apkaimes`](https://data.gov.lv/dati/eng/dataset/rigas_apkaimes). See *Attribution* below |
 | `riga/daugava_ne10m.geojson` | Daugava centre line, clipped to Latvia | [Natural Earth](https://www.naturalearthdata.com) 10m rivers | Public domain |
 | `stress/ne10m_countries_nordic_baltic.geojson` | 9 countries with complex coasts (Norway's fjords, archipelagos) | Natural Earth 10m admin 0 | Public domain |
 | `stress/ne10m_places_baltic.geojson` | 33 populated places around the Baltic | Natural Earth 10m populated places | Public domain |
@@ -26,6 +26,16 @@ Why synthetic points: the cloud environment of stage 0 could not reach data.gov.
 opendata.riga.lv, so real addresses (VZD address register), shops (OpenStreetMap) and cadastral
 parcels (VZD) are not here yet. The geometry they are tested against is real. Replace them with
 real extracts when a machine with access re-runs the scripts; the references then need regenerating.
+
+## Attribution
+
+The Riga neighbourhood boundaries are published by Rīgas dome (Riga City Council) under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) on the Latvian open data portal
+([rigas_apkaimes](https://data.gov.lv/dati/eng/dataset/rigas_apkaimes)). Changes made here:
+the 2015 release, converted to WGS84 by a third party, was reprojected to LKS-92 / Latvia TM,
+saved as a Shapefile and GeoJSON, and used to derive the synthetic layers and the references
+listed in this file. The neighbourhood boundaries have no administrative status. Natural Earth data
+is in the public domain.
 
 ## References
 

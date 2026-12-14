@@ -73,9 +73,9 @@ codes only up to 65,535.
 The stage 0 cloud environment could not reach data.gov.lv, opendata.riga.lv, Geofabrik or the
 Natural Earth site. The real Riga neighbourhood boundaries therefore come from a copy on GitHub and
 Natural Earth from its GitHub repository. Addresses, shops, depots, parcels and the choropleth
-indicator are synthetic (fixed seed). Details: [testdata/README.md](../testdata/README.md). Before
-the repository goes public, confirm the licence of the Riga neighbourhood data and, where possible,
-replace the synthetic data with real extracts (VZD address register, VZD cadastre, OSM).
+indicator are synthetic (fixed seed). Details: [testdata/README.md](../testdata/README.md). The Riga
+neighbourhood data is CC BY 4.0 (Riga City Council); the attribution is in that README. Replacing
+the synthetic data with real extracts (VZD address register, VZD cadastre, OSM) is tracked in #2.
 
 ## Next
 
