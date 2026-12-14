@@ -1,6 +1,6 @@
 [package]
 name = "agis-ops"
-description = "A-GIS spatial operations"
+description = "A-GIS spatial operations and pipelines"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,15 +10,19 @@ publish.workspace = true
 
 [dependencies]
 agis-core.workspace = true
+agis-io.workspace = true
 geo.workspace = true
 rstar.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wkt.workspace = true
 
 [dev-dependencies]
-agis-io.workspace = true
 geojson.workspace = true
 proj4rs = { workspace = true, features = ["crs-definitions"] }
 crs-definitions.workspace = true
-serde_json.workspace = true
+proptest.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

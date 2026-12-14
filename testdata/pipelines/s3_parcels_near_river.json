@@ -1,0 +1,11 @@
+{
+  "description": "Scenario 3: parcels within 200 m of the Daugava",
+  "inputs": {
+    "river": "../riga/daugava_ne10m.geojson",
+    "parcels": "../riga/parcels_vzd.geojson"
+  },
+  "steps": [
+    {"op": "reproject", "input": "river", "crs": 3059, "as": "river_m"},
+    {"op": "spatial_join", "input": "parcels", "join": "river_m", "predicate": "within_distance", "distance": 200, "keep_unmatched": false, "fields": [], "as": "near_river"}
+  ]
+}

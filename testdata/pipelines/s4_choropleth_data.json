@@ -1,0 +1,10 @@
+{
+  "description": "Scenario 4: join an indicator from a CSV to the neighbourhoods by name",
+  "inputs": {
+    "apkaimes": "../riga/apkaimes_lks92.shp",
+    "indicator": "../riga/apkaimes_population.csv"
+  },
+  "steps": [
+    {"op": "join_table", "input": "apkaimes", "table": "indicator", "on": "apkaime", "as": "apkaimes_value"}
+  ]
+}

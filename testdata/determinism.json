@@ -1,0 +1,13 @@
+{
+  "all_candidates.geojson": "10da8801c490c498",
+  "centres.geojson": "9209ea70be872fd6",
+  "counts_area.geojson": "80248d694b8007cd",
+  "hexes.geojson": "03ed85ba82656780",
+  "hull.geojson": "75bfcbc85dd6b7c8",
+  "joined.geojson": "3046243269345456",
+  "merged.geojson": "7bd2501255bac584",
+  "near.geojson": "c041338003c5a038",
+  "pieces.geojson": "a9825b2c1fa466f1",
+  "river_len.geojson": "02e63c4bdde4d1c2",
+  "simple.geojson": "db3b89125856db63"
+}

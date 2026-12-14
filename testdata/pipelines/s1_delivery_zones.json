@@ -1,0 +1,11 @@
+{
+  "description": "Scenario 1: which delivery zone each of 3 000 addresses is in, and how many per zone",
+  "inputs": {
+    "addresses": "../riga/addresses_vzd.csv",
+    "zones": "../riga/delivery_zones_synthetic.geojson"
+  },
+  "steps": [
+    {"op": "spatial_join", "input": "addresses", "join": "zones", "predicate": "within", "fields": ["depot"], "as": "address_zone"},
+    {"op": "aggregate", "input": "zones", "source": "addresses", "stats": [{"fn": "count", "as": "n"}], "as": "zone_counts"}
+  ]
+}

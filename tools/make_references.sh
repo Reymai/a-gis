@@ -49,6 +49,6 @@ gj "$R/op_convex_hull.geojson" $A -dialect SQLite -sql "SELECT gid, ST_ConvexHul
 gj "$R/op_simplify_50m.geojson" $A -dialect SQLite -sql "SELECT gid, ST_SimplifyPreserveTopology(geometry, 50) AS geometry FROM apkaimes_lks92 ORDER BY gid"
 gj "$R/op_dissolve_all.geojson" $A -dialect SQLite -sql "SELECT ST_Union(geometry) AS geometry FROM apkaimes_lks92"
 q native:intersection --INPUT=$A --OVERLAY="$T/zones.gpkg" --OVERLAY_FIELDS_PREFIX=z_ --OUTPUT="$T/ix.gpkg"
-gj "$R/op_intersect_zones_lks92.geojson" "$T/ix.gpkg" -t_srs EPSG:3059 -sql "SELECT gid, z_depot FROM ix ORDER BY gid, z_depot"
+gj "$R/op_intersect_zones_lks92.geojson" "$T/ix.gpkg" -t_srs EPSG:3059 -sql "SELECT gid, z_depot, geom FROM ix ORDER BY gid, z_depot"
 
 ls -la "$R"

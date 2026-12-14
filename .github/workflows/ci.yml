@@ -49,6 +49,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with: { toolchain: "1.97" }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # Includes outputs_are_byte_for_byte_reproducible: every OS must write the same bytes.
       - run: cargo test --locked --workspace
 
   msrv:
@@ -61,6 +62,24 @@ jobs:
         with: { toolchain: "1.90" }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo --version && cargo check --locked --workspace --all-targets
+
+  # The spec's performance target: a spatial join of 1 000 000 points with 1 000 polygons
+  # in at most 5 seconds.
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: "1.97" }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Spatial join benchmark
+        shell: bash
+        run: |
+          cargo run --locked --release -p agis-ops --example bench_spatial_join -- --max-seconds 5 | tee bench.json
+          echo "### Spatial join benchmark" >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          cat bench.json >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
   # Tests of later stages are #[ignore]d and fail on purpose until their stage is done.
   # This job reports how many pass; it does not block merging.

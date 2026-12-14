@@ -1,14 +1,14 @@
 //! `agis`: the command line. Same commands as the MCP server.
 //!
 //! Every command prints one JSON document on stdout. Errors go to stderr with exit code 1;
-//! commands of later stages exit with code 2. The CLI keeps no state between runs, so a
-//! "layer" here is a file path.
+//! `render`, which comes in stage 3, exits with code 2. The CLI keeps no state between runs,
+//! so a "layer" here is a file path, and `run` opens and writes the files its pipeline names.
 
 use agis_core::Crs;
 use agis_io::{CsvColumns, ExportOptions, Format, OpenOptions, ReadLimits, WritePolicy};
 use clap::{Args, Parser, Subcommand};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Parser)]
@@ -58,8 +58,17 @@ enum Command {
         #[command(flatten)]
         input: Input,
     },
-    /// Run a pipeline of operations
-    Run { pipeline: String },
+    /// Run a pipeline of operations (a JSON file, or - for standard input)
+    Run {
+        /// Pipeline file: {"inputs": {...}, "steps": [...], "outputs": {...}}; see `agis ops`
+        pipeline: PathBuf,
+        /// Replace existing output files
+        #[arg(long)]
+        overwrite: bool,
+        /// Refuse an input larger than this many megabytes (file and sidecars, or unzipped archive)
+        #[arg(long, value_name = "MB", default_value_t = agis_io::DEFAULT_MAX_BYTES >> 20)]
+        max_mb: u64,
+    },
     /// Draw a map to PNG and SVG
     Render {
         layers: Vec<String>,
@@ -86,8 +95,11 @@ enum Command {
         #[arg(long)]
         overwrite: bool,
     },
-    /// List operations and their parameters
-    Ops,
+    /// List operations, or describe one with its parameters and an example
+    Ops {
+        /// Operation to describe, such as buffer
+        name: Option<String>,
+    },
 }
 
 fn open(input: &Input) -> agis_core::Result<agis_io::Opened> {
@@ -122,10 +134,67 @@ fn with_warnings(mut answer: Value, first: Vec<String>) -> Value {
     answer
 }
 
+/// Largest pipeline file read: pipelines are short, so anything bigger is a mistake.
+const MAX_PIPELINE_BYTES: u64 = 1 << 20;
+
+fn run_pipeline(path: &Path, overwrite: bool, max_mb: u64) -> agis_core::Result<Value> {
+    use std::io::Read;
+    let from = path.display().to_string();
+    let read_err = |message: String| agis_core::Error::Read {
+        path: from.clone(),
+        message,
+    };
+    // Bytes first, so a pipeline cut at the size limit is reported as too large and not as
+    // broken UTF-8.
+    let mut bytes = Vec::new();
+    let base_dir = if path == Path::new("-") {
+        std::io::stdin()
+            .take(MAX_PIPELINE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| read_err(e.to_string()))?;
+        std::env::current_dir().unwrap_or_default()
+    } else {
+        std::fs::File::open(path)
+            .and_then(|f| f.take(MAX_PIPELINE_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(|e| read_err(e.to_string()))?;
+        path.parent().map(Path::to_path_buf).unwrap_or_default()
+    };
+    if bytes.len() as u64 > MAX_PIPELINE_BYTES {
+        return Err(read_err(format!(
+            "a pipeline is at most {} KB; put data in input files, not in the pipeline",
+            MAX_PIPELINE_BYTES >> 10
+        )));
+    }
+    let text = String::from_utf8(bytes).map_err(|e| read_err(format!("not UTF-8 text: {e}")))?;
+    let pipeline: Value =
+        serde_json::from_str(&text).map_err(|e| read_err(format!("not valid JSON: {e}")))?;
+    let opts = agis_ops::RunOptions {
+        files: Some(agis_ops::FileAccess {
+            base_dir,
+            read: ReadLimits {
+                max_bytes: max_mb.saturating_mul(1 << 20),
+                ..Default::default()
+            },
+            write: WritePolicy {
+                overwrite,
+                allowed_dir: None,
+            },
+        }),
+        ..Default::default()
+    };
+    agis_ops::run(&pipeline, &mut agis_core::Session::new(), &opts)
+}
+
 fn run(command: Command) -> Result<Value, String> {
     let e = |e: agis_core::Error| e.to_string();
     match command {
-        Command::Ops => Ok(Value::from(agis_ops::OPS.to_vec())),
+        Command::Ops { name: None } => Ok(agis_ops::catalog()),
+        Command::Ops { name: Some(op) } => agis_ops::describe(&op).ok_or_else(|| {
+            format!(
+                "unknown operation `{op}`; operations: {}",
+                agis_ops::OPS.join(", ")
+            )
+        }),
         Command::Open { input } => {
             let o = open(&input).map_err(e)?;
             let mut answer = agis_io::summary(&o.layer);
@@ -164,14 +233,18 @@ fn run(command: Command) -> Result<Value, String> {
                 o.warnings,
             ))
         }
-        Command::Run { .. } => Err("not implemented yet: `run` comes in stage 2".into()),
+        Command::Run {
+            pipeline,
+            overwrite,
+            max_mb,
+        } => run_pipeline(&pipeline, overwrite, max_mb).map_err(e),
         Command::Render { .. } => Err("not implemented yet: `render` comes in stage 3".into()),
     }
 }
 
 fn main() -> ExitCode {
     let command = Cli::parse().command;
-    let later = matches!(command, Command::Run { .. } | Command::Render { .. });
+    let later = matches!(command, Command::Render { .. });
     match run(command) {
         Ok(answer) => {
             println!(
