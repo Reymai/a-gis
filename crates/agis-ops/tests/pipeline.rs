@@ -479,6 +479,12 @@ fn an_empty_result_still_works_with_the_next_step() {
         "{answer}"
     );
     assert_eq!(answer["layers"][1]["features"], 0);
+    assert!(
+        answer["layers"][1]["warnings"].to_string().contains(
+            "layer `none` has no features; any field names given for it were not checked"
+        ),
+        "{answer}"
+    );
     assert_eq!(answer["layers"][2]["features"], 3);
 }
 

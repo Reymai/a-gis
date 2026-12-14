@@ -209,6 +209,24 @@ fn run_writes_outputs_only_after_every_step() {
         "{err}"
     );
     assert!(!dir.path().join("never.geojson").exists());
+
+    // A failing output leaves none of the others behind.
+    let half = serde_json::json!({
+        "inputs": {"shops": path("riga/competitors_synthetic.csv")},
+        "steps": [{"op": "bbox", "input": "shops", "as": "box"}],
+        "outputs": {"box": "fine.geojson", "shops": "no_such_dir/shops.csv"}
+    });
+    std::fs::write(dir.path().join("half.json"), half.to_string()).unwrap();
+    let out = agis(&["run", dir.path().join("half.json").to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("no_such_dir"), "{}", stderr(&out));
+    assert!(!dir.path().join("fine.geojson").exists());
+    let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains("agis-tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
 }
 
 #[test]

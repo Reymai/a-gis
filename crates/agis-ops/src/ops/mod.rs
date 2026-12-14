@@ -41,11 +41,20 @@ pub(crate) struct Ctx<'a> {
     pub layers: &'a dyn Layers,
     pub limits: Limits,
     pub warnings: Vec<String>,
+    /// Names of empty layers the step used: field names given for them cannot be checked.
+    empty: std::cell::RefCell<Vec<String>>,
 }
 
 impl<'a> Ctx<'a> {
     pub fn layer(&self, name: &str) -> Result<&'a Layer> {
-        self.layers.layer(name)
+        let layer = self.layers.layer(name)?;
+        if layer.features.is_empty() {
+            let mut empty = self.empty.borrow_mut();
+            if !empty.iter().any(|n| n == name) {
+                empty.push(name.to_string());
+            }
+        }
+        Ok(layer)
     }
 
     pub fn warn(&mut self, w: impl Into<String>) {
@@ -122,6 +131,7 @@ pub fn execute(
         layers,
         limits,
         warnings: vec![],
+        empty: Default::default(),
     };
     let layer = match op {
         "reproject" => geometry::reproject(params(op, p)?, &mut ctx),
@@ -148,6 +158,13 @@ pub fn execute(
         other => Err(unknown_op(other)),
     }?;
     ctx.check_count(layer.features.len(), &format!("`{op}`"))?;
+    // An empty layer has no features to name its fields, so a misspelt field passes here and
+    // only fails on data that has features.
+    for name in ctx.empty.take() {
+        ctx.warnings.push(format!(
+            "layer `{name}` has no features; any field names given for it were not checked"
+        ));
+    }
     Ok(Output {
         layer,
         warnings: ctx.warnings,

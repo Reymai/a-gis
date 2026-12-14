@@ -13,7 +13,10 @@
 //!
 //! Steps run in order on the layers of a [`Session`]; each adds one layer. `inputs` and
 //! `outputs` read and write files, and only when [`RunOptions::files`] allows it (the CLI).
-//! Nothing is written unless every step succeeded.
+//! Nothing is written unless every step succeeded, and outputs are written together: all are
+//! encoded and written under temporary names, then moved into place, so one failing output
+//! leaves none of the others behind. (With `overwrite`, a move that fails after others were
+//! made cannot restore the files they replaced; moves within a directory rarely fail.)
 
 use crate::ops::{self, Layers, Limits};
 use agis_core::{Error, Layer, Result, Session};
@@ -427,26 +430,20 @@ fn run_steps(pipeline: &Value, session: &mut Session, opts: &RunOptions) -> Resu
         layers.push(summary);
     }
 
-    let mut written: Vec<Value> = vec![];
-    for plan in out_plans {
+    // All outputs are encoded and written under temporary names first, and moved into place
+    // only when every one succeeded, so a failing output leaves no other file behind.
+    let mut items = Vec::with_capacity(out_plans.len());
+    for plan in &out_plans {
         let id = names
             .get(&plan.name)
             .map_or(plan.name.as_str(), String::as_str);
-        let layer = session.get(id)?;
-        let done = agis_io::export_with(layer, &plan.path, &plan.opts).map_err(|e| {
-            let before: Vec<&str> = written.iter().filter_map(|w| w["path"].as_str()).collect();
-            invalid(format!(
-                "output `{}`: {e}{}",
-                plan.name,
-                if before.is_empty() {
-                    String::new()
-                } else {
-                    format!(" (already written: {})", before.join(", "))
-                }
-            ))
-        })?;
-        written.push(serde_json::to_value(done).expect("serialisable"));
+        items.push((session.get(id)?, plan.path.as_path(), &plan.opts));
     }
+    let written: Vec<Value> = agis_io::export_all(&items)
+        .map_err(|e| invalid(format!("outputs: {e}")))?
+        .into_iter()
+        .map(|done| serde_json::to_value(done).expect("serialisable"))
+        .collect();
 
     let mut answer = json!({ "layers": layers });
     if !written.is_empty() {

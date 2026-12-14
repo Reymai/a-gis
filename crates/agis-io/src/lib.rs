@@ -278,6 +278,49 @@ pub fn export(layer: &Layer, path: &Path, crs: Option<Crs>) -> Result<u64> {
 
 /// Writes a layer, with options.
 pub fn export_with(layer: &Layer, path: &Path, opts: &ExportOptions) -> Result<Exported> {
+    let mut all = export_all(&[(layer, path, opts)])?;
+    Ok(all.remove(0))
+}
+
+/// Writes several layers as one transaction: every layer is encoded first, then all files are
+/// written under temporary names, and only then moved into place. An error while encoding or
+/// writing leaves nothing behind; see `output::write_files` for the moves. Every item must use
+/// the same `WritePolicy`.
+pub fn export_all(items: &[(&Layer, &Path, &ExportOptions)]) -> Result<Vec<Exported>> {
+    let Some((_, _, first)) = items.first() else {
+        return Ok(vec![]);
+    };
+    assert!(
+        items.iter().all(|(_, _, o)| o.policy == first.policy),
+        "export_all needs one write policy"
+    );
+    let mut encoded = Vec::with_capacity(items.len());
+    for (layer, path, opts) in items {
+        encoded.push(encode(layer, path, opts).map_err(|e| match items.len() {
+            1 => e,
+            _ => Error::Invalid(format!("`{}`: {e}", path.display())),
+        })?);
+    }
+    let files: Vec<(PathBuf, Vec<u8>)> = encoded
+        .iter_mut()
+        .flat_map(|(_, files, _)| std::mem::take(files))
+        .collect();
+    let stale: Vec<PathBuf> = encoded
+        .iter()
+        .flat_map(|(_, _, stale)| stale.iter().cloned())
+        .collect();
+    output::write_files(&files, &stale, &first.policy)?;
+    Ok(encoded.into_iter().map(|(e, _, _)| e).collect())
+}
+
+/// Encodes a layer in memory: what `export` will say, the files with their bytes, and the stale
+/// sidecars to remove.
+#[allow(clippy::type_complexity)]
+fn encode(
+    layer: &Layer,
+    path: &Path,
+    opts: &ExportOptions,
+) -> Result<(Exported, Vec<(PathBuf, Vec<u8>)>, Vec<PathBuf>)> {
     let format = match opts.format {
         Some(f) => f,
         None => Format::from_path(path)?,
@@ -354,16 +397,16 @@ pub fn export_with(layer: &Layer, path: &Path, opts: &ExportOptions) -> Result<E
                 .collect()
         }
     };
-    let bytes = output::write_files(&files, &stale, &opts.policy)?;
-    Ok(Exported {
+    let exported = Exported {
         path: files[0].0.display().to_string(),
         format,
         files: files.iter().map(|(p, _)| p.display().to_string()).collect(),
-        bytes,
+        bytes: files.iter().map(|(_, b)| b.len() as u64).sum(),
         features: layer.features.len(),
         crs: layer.crs.map(|c| c.epsg),
         warnings,
-    })
+    };
+    Ok((exported, files, stale))
 }
 
 fn crs_value(layer: &Layer) -> (Value, Vec<String>) {

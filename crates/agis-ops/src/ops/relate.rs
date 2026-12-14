@@ -89,11 +89,9 @@ fn join_one(
             };
             if hit {
                 out.push(e.idx);
-                if first {
-                    // One more is enough to know whether the point matched several.
-                    if out.len() > 1 {
-                        break;
-                    }
+                // One more is enough to know whether the point matched several.
+                if first && out.len() > 1 {
+                    break;
                 }
             }
         }
@@ -161,6 +159,8 @@ pub(crate) fn spatial_join(p: JoinParams, ctx: &mut Ctx) -> Result<Layer> {
         });
         out
     });
+    // Past the budget the workers returned empty lists, so the counts below would be wrong;
+    // this check fails first.
     budget.check("`spatial_join`")?;
     let several = matches.iter().filter(|m| m.len() > 1).count();
     let unmatched = matches.iter().filter(|m| m.is_empty()).count();
@@ -283,7 +283,13 @@ pub(crate) fn nearest(p: NearestParams, ctx: &mut Ctx) -> Result<Layer> {
         near
     });
     budget.check("`nearest`")?;
-    let rows = found.iter().map(|n| n.len().max(1)).sum();
+    let rows = found
+        .iter()
+        .map(|n| match n.len() {
+            0 => usize::from(p.keep_unmatched),
+            k => k,
+        })
+        .sum();
     let unmatched = found.iter().filter(|n| n.is_empty()).count();
     let mut features = Vec::with_capacity(rows);
     for (f, near) in a.features.iter().zip(&found) {
