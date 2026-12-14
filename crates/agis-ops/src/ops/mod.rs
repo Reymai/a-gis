@@ -1,0 +1,162 @@
+//! The operations of `run`. Each takes its parameters as JSON (checked strictly: an unknown
+//! or misspelt parameter is an error) and the layers it names, and returns a new layer.
+
+use agis_core::{Error, Layer, Result};
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
+
+mod attrs;
+mod create;
+mod geometry;
+mod overlay;
+mod relate;
+
+/// Limits that keep one step from exhausting memory.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Most features a step may produce.
+    pub max_features: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            max_features: 5_000_000,
+        }
+    }
+}
+
+/// Where operations find the layers they name.
+pub trait Layers {
+    fn layer(&self, name: &str) -> Result<&Layer>;
+}
+
+/// What one operation gives back.
+pub struct Output {
+    pub layer: Layer,
+    pub warnings: Vec<String>,
+}
+
+pub(crate) struct Ctx<'a> {
+    pub layers: &'a dyn Layers,
+    pub limits: Limits,
+    pub warnings: Vec<String>,
+}
+
+impl<'a> Ctx<'a> {
+    pub fn layer(&self, name: &str) -> Result<&'a Layer> {
+        self.layers.layer(name)
+    }
+
+    pub fn warn(&mut self, w: impl Into<String>) {
+        self.warnings.push(w.into());
+    }
+
+    /// Fails when a step would produce more features than allowed.
+    pub fn check_count(&self, n: usize, what: &str) -> Result<()> {
+        if n > self.limits.max_features {
+            return Err(Error::Refused(format!(
+                "{what} would give {n} features, more than the limit of {}; filter the input \
+                 or split the work",
+                self.limits.max_features
+            )));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn params<T: DeserializeOwned>(op: &str, p: Map<String, Value>) -> Result<T> {
+    serde_json::from_value(Value::Object(p)).map_err(|e| {
+        Error::Invalid(format!(
+            "{e}; `ops {op}` lists the parameters of `{op}` (CLI: agis ops {op})"
+        ))
+    })
+}
+
+/// Runs one operation. `p` holds its parameters, without `op` and `as`.
+pub fn execute(
+    op: &str,
+    p: Map<String, Value>,
+    layers: &dyn Layers,
+    limits: Limits,
+) -> Result<Output> {
+    let mut ctx = Ctx {
+        layers,
+        limits,
+        warnings: vec![],
+    };
+    let layer = match op {
+        "reproject" => geometry::reproject(params(op, p)?, &mut ctx),
+        "buffer" => geometry::buffer(params(op, p)?, &mut ctx),
+        "centroid" => geometry::centroid(params(op, p)?, &mut ctx),
+        "simplify" => geometry::simplify(params(op, p)?, &mut ctx),
+        "convex_hull" => geometry::convex_hull(params(op, p)?, &mut ctx),
+        "area" => geometry::area(params(op, p)?, &mut ctx),
+        "length" => geometry::length(params(op, p)?, &mut ctx),
+        "intersect" => overlay::intersect(params(op, p)?, &mut ctx),
+        "difference" => overlay::difference(params(op, p)?, &mut ctx),
+        "union" => overlay::union(params(op, p)?, &mut ctx),
+        "dissolve" => overlay::dissolve(params(op, p)?, &mut ctx),
+        "clip" => overlay::clip(params(op, p)?, &mut ctx),
+        "spatial_join" => relate::spatial_join(params(op, p)?, &mut ctx),
+        "nearest" => relate::nearest(params(op, p)?, &mut ctx),
+        "distance" => relate::distance(params(op, p)?, &mut ctx),
+        "filter" => attrs::filter(params(op, p)?, &mut ctx),
+        "join_table" => attrs::join_table(params(op, p)?, &mut ctx),
+        "aggregate" => attrs::aggregate(params(op, p)?, &mut ctx),
+        "points_from_table" => create::points_from_table(params(op, p)?, &mut ctx),
+        "bbox" => create::bbox(params(op, p)?, &mut ctx),
+        "grid" => create::grid(params(op, p)?, &mut ctx),
+        other => Err(unknown_op(other)),
+    }?;
+    ctx.check_count(layer.features.len(), &format!("`{op}`"))?;
+    Ok(Output {
+        layer,
+        warnings: ctx.warnings,
+    })
+}
+
+fn unknown_op(op: &str) -> Error {
+    let close: Vec<&str> = crate::OPS
+        .iter()
+        .copied()
+        .filter(|o| o.contains(op) || op.contains(o) || edit_distance(o, op) <= 2)
+        .collect();
+    let hint = if close.is_empty() {
+        format!("operations: {}", crate::OPS.join(", "))
+    } else {
+        format!("did you mean {}?", close.join(" or "))
+    };
+    Error::Invalid(format!("unknown operation `{op}`; {hint}"))
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut cur = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let sub = prev[j] + usize::from(ca != *cb);
+            cur.push(sub.min(prev[j + 1] + 1).min(cur[j] + 1));
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// A field name or a list of them, as `"by": "a"` or `"by": ["a", "b"]`.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(untagged)]
+pub(crate) enum OneOrMany {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl OneOrMany {
+    pub fn into_vec(self) -> Vec<String> {
+        match self {
+            OneOrMany::One(s) => vec![s],
+            OneOrMany::Many(v) => v,
+        }
+    }
+}

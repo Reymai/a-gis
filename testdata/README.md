@@ -51,6 +51,16 @@ and QGIS 3.34.4 (`qgis_process`, headless) on Ubuntu 24.04.
 | `s5_apkaimes_wgs84.geojson` | `ogr2ogr -t_srs EPSG:4326` | Shapefile LKS-92 → GeoJSON WGS84 |
 | `op_*.csv`, `op_*.geojson` | GDAL SQLite dialect (GEOS), QGIS `native:intersection` | area, length, centroid, convex hull, simplify, dissolve, intersect |
 
+The intersect reference keeps its geometry since stage 2: `make_references.sh` used to select
+from the GeoPackage with plain SQLite SQL, which dropped the geometry column. Re-running the whole
+script with the versions above changes no other file.
+
+## Pipelines and reproducibility
+
+`pipelines/` holds the five scenarios as `agis run` pipelines (inputs relative to the pipeline
+file). `determinism.json` holds digests of the GeoJSON that the CLI test
+`outputs_are_byte_for_byte_reproducible` writes; CI checks them on Linux, macOS and Windows.
+
 ## Tolerances
 
 - Coordinates: 1 mm in a metric CRS, 1e-8° in WGS84.

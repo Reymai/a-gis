@@ -1,5 +1,22 @@
-//! A-GIS spatial operations. Every operation of the MVP is listed in [`OPS`]
-//! so that `agis ops` and the MCP `ops` tool can describe them.
+//! A-GIS spatial operations and the pipelines of `run`.
+//!
+//! Every operation of the MVP is listed in [`OPS`] and described in [`catalog`], which
+//! `agis ops` and the MCP `ops` tool print. [`pipeline::run`] executes a chain of operations
+//! on the layers of a session.
+
+pub mod expr;
+mod index;
+pub mod ops;
+mod par;
+pub mod pipeline;
+mod simplify;
+mod util;
+
+pub use ops::{Layers, Limits, Output, execute};
+pub use pipeline::FileAccess;
+pub use pipeline::{RunOptions, run};
+
+use serde_json::{Value, json};
 
 /// Operations of the MVP, as named in the spec.
 pub const OPS: &[&str] = &[
@@ -25,3 +42,326 @@ pub const OPS: &[&str] = &[
     "bbox",
     "grid",
 ];
+
+/// What an operation does, its parameters and an example step.
+pub struct OpDoc {
+    pub name: &'static str,
+    pub does: &'static str,
+    /// (parameter, description); `input` and `as` are common to all but `grid`.
+    pub params: &'static [(&'static str, &'static str)],
+    /// A step using the layers of the example pipeline (see `catalog_inputs`).
+    pub example: &'static str,
+}
+
+const INPUT: (&str, &str) = ("input", "layer to work on (required)");
+
+/// Descriptions of every operation, in the order of [`OPS`].
+pub const CATALOG: &[OpDoc] = &[
+    OpDoc {
+        name: "reproject",
+        does: "Moves a layer into another CRS.",
+        params: &[INPUT, ("crs", "EPSG code to reproject into (required)")],
+        example: r#"{"op": "reproject", "input": "addresses_wgs84", "crs": 3059, "as": "addresses_m"}"#,
+    },
+    OpDoc {
+        name: "buffer",
+        does: "Area within a distance of each feature. Needs a CRS in metres.",
+        params: &[
+            INPUT,
+            (
+                "distance",
+                "in CRS units; negative shrinks polygons (required)",
+            ),
+            ("segments", "segments per quarter circle, 1-90 (default 16)"),
+            (
+                "dissolve",
+                "merge all buffers into one feature (default false)",
+            ),
+        ],
+        example: r#"{"op": "buffer", "input": "shops", "distance": 1000, "dissolve": true, "as": "shop_areas"}"#,
+    },
+    OpDoc {
+        name: "centroid",
+        does: "Centre point of each feature.",
+        params: &[
+            INPUT,
+            (
+                "inside",
+                "a point guaranteed inside the polygon instead of the centroid (default false)",
+            ),
+        ],
+        example: r#"{"op": "centroid", "input": "apkaimes", "as": "centres"}"#,
+    },
+    OpDoc {
+        name: "simplify",
+        does: "Fewer vertices (Douglas-Peucker); by default without making rings cross, like ST_SimplifyPreserveTopology.",
+        params: &[
+            INPUT,
+            (
+                "tolerance",
+                "largest allowed shift, in CRS units (required)",
+            ),
+            (
+                "preserve_topology",
+                "keep rings from crossing (default true)",
+            ),
+        ],
+        example: r#"{"op": "simplify", "input": "apkaimes", "tolerance": 50, "as": "apkaimes_simple"}"#,
+    },
+    OpDoc {
+        name: "convex_hull",
+        does: "Smallest convex polygon around each feature, or around all of them.",
+        params: &[
+            INPUT,
+            ("all", "one hull around every feature (default false)"),
+        ],
+        example: r#"{"op": "convex_hull", "input": "shops", "all": true, "as": "shops_hull"}"#,
+    },
+    OpDoc {
+        name: "area",
+        does: "Adds the area of each feature as a field: m² in a metric CRS, on the WGS84 ellipsoid for degrees.",
+        params: &[INPUT, ("field", "name of the new field (default area_m2)")],
+        example: r#"{"op": "area", "input": "apkaimes", "as": "apkaimes_area"}"#,
+    },
+    OpDoc {
+        name: "length",
+        does: "Adds the length of lines, or the perimeter of polygons, as a field (metres).",
+        params: &[INPUT, ("field", "name of the new field (default length_m)")],
+        example: r#"{"op": "length", "input": "river", "as": "river_length"}"#,
+    },
+    OpDoc {
+        name: "intersect",
+        does: "Pieces of each feature inside each overlapping polygon of `overlay`, with the fields of both.",
+        params: &[
+            INPUT,
+            ("overlay", "polygon layer (required)"),
+            ("fields", "overlay fields to copy (default all)"),
+            ("prefix", "put before copied field names (default none)"),
+        ],
+        example: r#"{"op": "intersect", "input": "apkaimes", "overlay": "zones", "prefix": "z_", "as": "apkaimes_by_zone"}"#,
+    },
+    OpDoc {
+        name: "difference",
+        does: "Each feature minus the polygons of `overlay`; features erased entirely are left out.",
+        params: &[INPUT, ("overlay", "polygon layer to cut away (required)")],
+        example: r#"{"op": "difference", "input": "apkaimes", "overlay": "shop_areas", "as": "far_from_shops"}"#,
+    },
+    OpDoc {
+        name: "union",
+        does: "With `overlay`: every piece of both polygon layers, split where they overlap, with the fields of both. Without: one polygon of everything.",
+        params: &[
+            INPUT,
+            ("overlay", "polygon layer (optional)"),
+            ("prefix", "put before overlay field names (default none)"),
+        ],
+        example: r#"{"op": "union", "input": "zones", "overlay": "shop_areas", "as": "zones_and_shops"}"#,
+    },
+    OpDoc {
+        name: "dissolve",
+        does: "Merges features with the same values of `by` (all features without it) into one; adds `count`.",
+        params: &[
+            INPUT,
+            ("by", "field or list of fields to group by (optional)"),
+        ],
+        example: r#"{"op": "dissolve", "input": "apkaimes", "as": "riga"}"#,
+    },
+    OpDoc {
+        name: "clip",
+        does: "Keeps the parts of features inside the polygons of `mask`.",
+        params: &[INPUT, ("mask", "polygon layer (required)")],
+        example: r#"{"op": "clip", "input": "river", "mask": "apkaimes", "as": "river_in_riga"}"#,
+    },
+    OpDoc {
+        name: "spatial_join",
+        does: "Copies fields from the features of `join` that each feature touches.",
+        params: &[
+            INPUT,
+            ("join", "layer to take fields from (required)"),
+            (
+                "predicate",
+                "intersects (default), within, contains or within_distance",
+            ),
+            ("distance", "for within_distance, in CRS units"),
+            (
+                "how",
+                "first: one row per feature (default); all: one row per match",
+            ),
+            (
+                "keep_unmatched",
+                "keep features without a match, with empty fields (default true)",
+            ),
+            ("fields", "fields of `join` to copy (default all)"),
+            ("prefix", "put before copied field names (default none)"),
+        ],
+        example: r#"{"op": "spatial_join", "input": "addresses", "join": "zones", "predicate": "within", "fields": ["depot"], "as": "address_zone"}"#,
+    },
+    OpDoc {
+        name: "nearest",
+        does: "The k nearest features of `target` for each feature, with their fields, `nearest_distance` and `nearest_rank`.",
+        params: &[
+            INPUT,
+            ("target", "layer to search (required)"),
+            ("k", "neighbours per feature, 1-100 (default 1)"),
+            (
+                "max_distance",
+                "ignore features farther than this (CRS units)",
+            ),
+            ("fields", "fields of `target` to copy (default all)"),
+            ("prefix", "put before copied field names (default none)"),
+            (
+                "keep_unmatched",
+                "keep features without a neighbour (default true)",
+            ),
+        ],
+        example: r#"{"op": "nearest", "input": "addresses", "target": "shops", "k": 2, "fields": ["brand"], "as": "nearest_shops"}"#,
+    },
+    OpDoc {
+        name: "distance",
+        does: "Adds the distance from each feature to the nearest feature of `target` (0 when they touch).",
+        params: &[
+            INPUT,
+            ("target", "layer to measure to (required)"),
+            ("field", "name of the new field (default distance_m)"),
+        ],
+        example: r#"{"op": "distance", "input": "shops", "target": "river", "as": "shops_to_river"}"#,
+    },
+    OpDoc {
+        name: "filter",
+        does: "Keeps features matching a SQL-like condition.",
+        params: &[
+            INPUT,
+            (
+                "where",
+                "e.g. \"value > 1000 AND apkaime LIKE 'A%'\"; = != < > <= >= AND OR NOT IN LIKE ILIKE BETWEEN IS NULL, + - * /, lower upper length abs round (required)",
+            ),
+        ],
+        example: r#"{"op": "filter", "input": "shops", "where": "brand IN ('A', 'B')", "as": "shops_ab"}"#,
+    },
+    OpDoc {
+        name: "join_table",
+        does: "Copies fields from a table (e.g. a CSV) by a shared key.",
+        params: &[
+            INPUT,
+            ("table", "layer whose rows are joined (required)"),
+            ("on", "key field both have; or left_on and right_on"),
+            ("fields", "table fields to copy (default all but the key)"),
+            ("prefix", "put before copied field names (default none)"),
+            (
+                "keep_unmatched",
+                "keep features without a row (default true)",
+            ),
+        ],
+        example: r#"{"op": "join_table", "input": "apkaimes", "table": "indicator", "on": "apkaime", "as": "apkaimes_value"}"#,
+    },
+    OpDoc {
+        name: "aggregate",
+        does: "Statistics per zone of `input` over the features of `source` inside it, or per group of `by` values.",
+        params: &[
+            INPUT,
+            ("source", "layer counted into the zones of `input`"),
+            (
+                "by",
+                "instead of source: field(s) of `input` to group by; gives a table",
+            ),
+            (
+                "stats",
+                "list of {\"fn\": count|sum|mean|min|max, \"field\": ..., \"as\": ...} (default [{\"fn\": \"count\"}])",
+            ),
+            ("predicate", "with source: intersects (default) or within"),
+        ],
+        example: r#"{"op": "aggregate", "input": "zones", "source": "addresses", "stats": [{"fn": "count", "as": "n"}], "as": "zone_counts"}"#,
+    },
+    OpDoc {
+        name: "points_from_table",
+        does: "Makes points from x/y (or lon/lat) columns, or geometry from a WKT column.",
+        params: &[
+            INPUT,
+            ("x", "column with x or longitude"),
+            ("y", "column with y or latitude"),
+            ("wkt", "instead of x and y: column with WKT"),
+            (
+                "crs",
+                "EPSG code of the coordinates (default 4326 when they look like degrees)",
+            ),
+        ],
+        example: r#"{"op": "points_from_table", "input": "addresses_table", "x": "lon", "y": "lat", "crs": 4326, "as": "addresses_points"}"#,
+    },
+    OpDoc {
+        name: "bbox",
+        does: "The bounding box of the layer as a polygon, or of each feature.",
+        params: &[
+            INPUT,
+            ("per_feature", "one box per feature (default false)"),
+        ],
+        example: r#"{"op": "bbox", "input": "apkaimes", "as": "riga_box"}"#,
+    },
+    OpDoc {
+        name: "grid",
+        does: "A grid of square or hexagonal cells over a layer or a box, with cell_id, row and col.",
+        params: &[
+            (
+                "extent",
+                "layer name, or [min_x, min_y, max_x, max_y] (required)",
+            ),
+            ("size", "cell width in CRS units (required)"),
+            ("shape", "square (default) or hexagon"),
+            ("crs", "EPSG code, with an extent box"),
+            (
+                "clip",
+                "with a layer extent: only cells touching its features (default false)",
+            ),
+        ],
+        example: r#"{"op": "grid", "extent": "apkaimes", "size": 1000, "shape": "hexagon", "clip": true, "as": "hexes"}"#,
+    },
+];
+
+/// The layers the examples of [`CATALOG`] use, and where the test data has them.
+pub const CATALOG_INPUTS: &str = "apkaimes, zones, shops, river and addresses are in LKS-92 \
+    (EPSG:3059); addresses_wgs84 is in WGS84; indicator and addresses_table are tables";
+
+/// How to write a pipeline, for `ops`.
+pub const PIPELINE_HELP: &str = "A pipeline is JSON: {\"inputs\": {\"name\": \"file.csv\" or \
+    {\"path\": ..., \"crs\": ..., \"x\": ..., \"y\": ..., \"wkt\": ...}}, \"steps\": [{\"op\": \
+    ..., \"input\": \"name\", \"as\": \"new_name\", ...}], \"outputs\": {\"name\": \"out.geojson\" \
+    or {\"path\": ..., \"crs\": ..., \"format\": ..., \"precision\": ...}}}. Steps refer to inputs \
+    and to the `as` of earlier steps; names are lowercase letters, digits and _. Relative paths \
+    start from the pipeline file's folder. `inputs` and `outputs` are for the CLI; the MCP server \
+    works on the layers of its session.";
+
+/// The compact list `ops` prints: each operation with what it does and an example.
+pub fn catalog() -> Value {
+    let ops: Vec<Value> = CATALOG
+        .iter()
+        .map(|d| {
+            json!({
+                "op": d.name,
+                "does": d.does,
+                "params": d.params.iter().map(|(p, _)| *p).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    json!({
+        "operations": ops,
+        "pipeline": PIPELINE_HELP,
+        "details": "`ops <name>` (CLI: agis ops <name>) describes the parameters of one operation, with an example",
+    })
+}
+
+/// Everything about one operation; `None` for an unknown name.
+pub fn describe(op: &str) -> Option<Value> {
+    let d = CATALOG.iter().find(|d| d.name == op)?;
+    let params: serde_json::Map<String, Value> = d
+        .params
+        .iter()
+        .map(|(p, desc)| ((*p).to_string(), Value::from(*desc)))
+        .collect();
+    let example: Value = serde_json::from_str(d.example).expect("examples are JSON");
+    Some(json!({
+        "op": d.name,
+        "does": d.does,
+        "params": params,
+        "common": {"as": "name of the new layer (default: <input>_<op>)"},
+        "example": example,
+        "example_layers": CATALOG_INPUTS,
+    }))
+}

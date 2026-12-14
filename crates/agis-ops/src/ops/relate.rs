@@ -1,0 +1,351 @@
+//! Relations between layers: spatial_join, nearest, distance.
+
+use super::Ctx;
+use crate::index::{Index, Pos, PreparedArea, envelope, expand};
+use crate::par;
+use crate::util::{
+    FieldMerge, align, check_number, crs_of, invalid, layer_like, require_projected,
+};
+use agis_core::geo_types::Geometry;
+use agis_core::{Feature, Layer, Result};
+use geo::{Distance, Euclidean, Intersects, Within};
+use serde::Deserialize;
+use serde_json::Value;
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Predicate {
+    Intersects,
+    Within,
+    Contains,
+    WithinDistance,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum How {
+    /// One row per input feature, with the first match (in the join layer's order).
+    #[default]
+    First,
+    /// One row per match.
+    All,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct JoinParams {
+    input: String,
+    join: String,
+    #[serde(default = "intersects")]
+    predicate: Predicate,
+    distance: Option<f64>,
+    #[serde(default)]
+    how: How,
+    #[serde(default = "yes")]
+    keep_unmatched: bool,
+    fields: Option<Vec<String>>,
+    #[serde(default)]
+    prefix: String,
+}
+
+fn intersects() -> Predicate {
+    Predicate::Intersects
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn test(pred: Predicate, g: &Geometry<f64>, other: &Geometry<f64>, d: f64) -> bool {
+    match pred {
+        Predicate::Intersects => g.intersects(other),
+        Predicate::Within => g.is_within(other),
+        Predicate::Contains => other.is_within(g),
+        Predicate::WithinDistance => Euclidean.distance(g, other) <= d,
+    }
+}
+
+pub(crate) fn spatial_join(p: JoinParams, ctx: &mut Ctx) -> Result<Layer> {
+    let a = ctx.layer(&p.input)?;
+    let b = align(a, ctx.layer(&p.join)?, &mut ctx.warnings)?;
+    let d = match (p.predicate, p.distance) {
+        (Predicate::WithinDistance, Some(d)) => {
+            require_projected(a, "distance")?;
+            check_number("distance", d, 0.0, 1e8)?
+        }
+        (Predicate::WithinDistance, None) => {
+            return Err(invalid(
+                "`predicate`: \"within_distance\" needs `distance`, in the units of the CRS",
+            ));
+        }
+        (_, Some(_)) => {
+            return Err(invalid(
+                "`distance` is only used with \"predicate\": \"within_distance\"",
+            ));
+        }
+        (_, None) => 0.0,
+    };
+    let merge = FieldMerge::plan(
+        a,
+        &b,
+        p.fields.as_deref(),
+        &[],
+        &p.prefix,
+        &mut ctx.warnings,
+    )?;
+    let index = Index::new(&b.features);
+    let prepared: Vec<Option<PreparedArea>> = par::map(&b.features, |_, f| {
+        f.geometry.as_ref().and_then(PreparedArea::new)
+    });
+    let first = p.how == How::First;
+    let pred = p.predicate;
+    let matches: Vec<Vec<usize>> = par::map(&a.features, |_, f| {
+        let Some(g) = &f.geometry else { return vec![] };
+        let mut out = vec![];
+        if let (Geometry::Point(pt), Predicate::Intersects | Predicate::Within) = (g, pred) {
+            for e in index.at_point(pt.0) {
+                let hit = match &prepared[e.idx] {
+                    Some(area) => match area.locate(pt.0) {
+                        Pos::Inside => true,
+                        Pos::Boundary => pred == Predicate::Intersects,
+                        Pos::Outside => false,
+                    },
+                    None => test(pred, g, e.geom, d),
+                };
+                if hit {
+                    out.push(e.idx);
+                    if first {
+                        // One more is enough to know whether the point matched several.
+                        if out.len() > 1 {
+                            break;
+                        }
+                    }
+                }
+            }
+            return out;
+        }
+        let Some(env) = envelope(g) else {
+            return vec![];
+        };
+        for e in index.candidates(&expand(&env, d)) {
+            if test(pred, g, e.geom, d) {
+                out.push(e.idx);
+                if first && out.len() > 1 {
+                    break;
+                }
+            }
+        }
+        out
+    });
+    let several = matches.iter().filter(|m| m.len() > 1).count();
+    let unmatched = matches.iter().filter(|m| m.is_empty()).count();
+    let rows: usize = matches
+        .iter()
+        .map(|m| match (m.len(), first) {
+            (0, _) => usize::from(p.keep_unmatched),
+            (_, true) => 1,
+            (n, false) => n,
+        })
+        .sum();
+    ctx.check_count(rows, "`spatial_join`")?;
+    let pairs: Vec<(usize, &Vec<usize>)> = matches.iter().enumerate().collect();
+    let features: Vec<Vec<Feature>> = par::map(&pairs, |_, (i, m)| {
+        let f = &a.features[*i];
+        let row = |src: Option<usize>| {
+            let mut properties = f.properties.clone();
+            merge.apply(&mut properties, src.map(|j| &b.features[j].properties));
+            Feature {
+                geometry: f.geometry.clone(),
+                properties,
+            }
+        };
+        match (m.len(), first) {
+            (0, _) if p.keep_unmatched => vec![row(None)],
+            (0, _) => vec![],
+            (_, true) => vec![row(Some(m[0]))],
+            (_, false) => m.iter().map(|j| row(Some(*j))).collect(),
+        }
+    });
+    if first && several > 0 {
+        ctx.warn(format!(
+            "{several} feature(s) of `{}` match more than one feature of `{}`; each got the \
+             first match only. Use \"how\": \"all\" for one row per match",
+            a.id, b.id
+        ));
+    }
+    if unmatched > 0 {
+        ctx.warn(format!(
+            "{unmatched} feature(s) of `{}` match nothing in `{}`; {}",
+            a.id,
+            b.id,
+            if p.keep_unmatched {
+                "they are kept with empty join fields (\"keep_unmatched\": false drops them)"
+            } else {
+                "they are not in the result"
+            }
+        ));
+    }
+    Ok(layer_like(a, features.into_iter().flatten().collect()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NearestParams {
+    input: String,
+    target: String,
+    #[serde(default = "one")]
+    k: usize,
+    max_distance: Option<f64>,
+    fields: Option<Vec<String>>,
+    #[serde(default)]
+    prefix: String,
+    #[serde(default = "yes")]
+    keep_unmatched: bool,
+}
+
+fn one() -> usize {
+    1
+}
+
+/// Most neighbours per feature.
+const MAX_K: usize = 100;
+
+/// Adds a numeric field, replacing (with a warning) a field of the same name.
+fn set_number(f: &mut Feature, name: &str, v: Option<f64>) {
+    f.properties.insert(
+        name.to_string(),
+        v.and_then(serde_json::Number::from_f64)
+            .map_or(Value::Null, Value::Number),
+    );
+}
+
+fn warn_replaced(layer: &Layer, names: &[&str], ctx: &mut Ctx) {
+    let fields = crate::util::field_names(layer);
+    for n in names {
+        if fields.iter().any(|f| f == n) {
+            ctx.warn(format!("field `{n}` of `{}` is replaced", layer.id));
+        }
+    }
+}
+
+pub(crate) fn nearest(p: NearestParams, ctx: &mut Ctx) -> Result<Layer> {
+    let a = ctx.layer(&p.input)?;
+    let b = align(a, ctx.layer(&p.target)?, &mut ctx.warnings)?;
+    require_projected(a, "max_distance")?;
+    if !(1..=MAX_K).contains(&p.k) {
+        return Err(invalid(format!(
+            "`k` must be from 1 to {MAX_K}, got {}",
+            p.k
+        )));
+    }
+    let max = p
+        .max_distance
+        .map(|m| check_number("max_distance", m, 0.0, 1e8))
+        .transpose()?;
+    let merge = FieldMerge::plan(
+        a,
+        &b,
+        p.fields.as_deref(),
+        &[],
+        &p.prefix,
+        &mut ctx.warnings,
+    )?;
+    let (dist_field, rank_field) = ("nearest_distance", "nearest_rank");
+    warn_replaced(a, &[dist_field, rank_field], ctx);
+    let index = Index::new(&b.features);
+    let found: Vec<Vec<(usize, f64)>> = par::map(&a.features, |_, f| match &f.geometry {
+        Some(g) => index.nearest(g, p.k, max),
+        None => vec![],
+    });
+    let rows: usize = found
+        .iter()
+        .map(|n| {
+            if n.is_empty() {
+                usize::from(p.keep_unmatched)
+            } else {
+                n.len()
+            }
+        })
+        .sum();
+    ctx.check_count(rows, "`nearest`")?;
+    let unmatched = found.iter().filter(|n| n.is_empty()).count();
+    let mut features = Vec::with_capacity(rows);
+    for (f, near) in a.features.iter().zip(&found) {
+        if near.is_empty() {
+            if p.keep_unmatched {
+                let mut row = f.clone();
+                merge.apply(&mut row.properties, None);
+                set_number(&mut row, dist_field, None);
+                set_number(&mut row, rank_field, None);
+                features.push(row);
+            }
+            continue;
+        }
+        for (rank, (j, d)) in near.iter().enumerate() {
+            let mut row = f.clone();
+            merge.apply(&mut row.properties, Some(&b.features[*j].properties));
+            set_number(&mut row, dist_field, Some(*d));
+            row.properties
+                .insert(rank_field.into(), Value::from(rank + 1));
+            features.push(row);
+        }
+    }
+    if unmatched > 0 {
+        ctx.warn(format!(
+            "{unmatched} feature(s) of `{}` have no neighbour in `{}`{}",
+            a.id,
+            b.id,
+            max.map(|m| format!(" within {m}")).unwrap_or_default()
+        ));
+    }
+    Ok(layer_like(a, features))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DistanceParams {
+    input: String,
+    target: String,
+    field: Option<String>,
+}
+
+pub(crate) fn distance(p: DistanceParams, ctx: &mut Ctx) -> Result<Layer> {
+    let a = ctx.layer(&p.input)?;
+    let b = align(a, ctx.layer(&p.target)?, &mut ctx.warnings)?;
+    require_projected(a, "distance")?;
+    let units = agis_io::crs::info(crs_of(a)?)?.units;
+    let field = match p.field {
+        Some(f) => f,
+        None if units == "metre" => "distance_m".into(),
+        None => {
+            ctx.warn(format!(
+                "the CRS of `{}` is in {units}, so distances are too",
+                a.id
+            ));
+            "distance".into()
+        }
+    };
+    warn_replaced(a, &[field.as_str()], ctx);
+    let index = Index::new(&b.features);
+    if index.is_empty() {
+        ctx.warn(format!(
+            "`{}` has no geometries, so every distance is empty",
+            b.id
+        ));
+    }
+    let dists: Vec<Option<f64>> = par::map(&a.features, |_, f| {
+        let g = f.geometry.as_ref()?;
+        index.nearest(g, 1, None).first().map(|(_, d)| *d)
+    });
+    let features = a
+        .features
+        .iter()
+        .zip(dists)
+        .map(|(f, d)| {
+            let mut row = f.clone();
+            set_number(&mut row, &field, d);
+            row
+        })
+        .collect();
+    Ok(layer_like(a, features))
+}

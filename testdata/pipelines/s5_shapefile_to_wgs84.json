@@ -1,0 +1,7 @@
+{
+  "description": "Scenario 5: the neighbourhoods Shapefile in WGS84 for a web map",
+  "inputs": {"apkaimes": "../riga/apkaimes_lks92.zip"},
+  "steps": [
+    {"op": "reproject", "input": "apkaimes", "crs": 4326, "as": "apkaimes_wgs84"}
+  ]
+}

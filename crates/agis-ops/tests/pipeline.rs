@@ -1,0 +1,444 @@
+//! Pipelines: the catalog examples, sessions, error texts and limits.
+
+use agis_core::geo_types::{Geometry, Point, polygon};
+use agis_core::{Crs, Feature, Layer, Session};
+use agis_ops::{Limits, RunOptions};
+use serde_json::{Map, Value, json};
+
+fn path(rel: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata")
+        .join(rel)
+}
+
+fn open(rel: &str, id: &str) -> Layer {
+    let mut l = agis_io::open(&path(rel)).unwrap();
+    l.id = id.into();
+    l
+}
+
+fn lks(rel: &str, id: &str) -> Layer {
+    agis_io::reproject(&open(rel, id), Crs::LKS92).unwrap()
+}
+
+/// The layers the examples of the catalog use (see `agis_ops::CATALOG_INPUTS`).
+fn example_session() -> Session {
+    let mut s = Session::new();
+    let addresses = open("riga/addresses_synthetic.csv", "addresses_wgs84");
+    let table: Vec<Feature> = addresses
+        .features
+        .iter()
+        .map(|f| {
+            let Some(Geometry::Point(p)) = &f.geometry else {
+                panic!()
+            };
+            let mut properties = f.properties.clone();
+            properties.insert("lon".into(), json!(p.x()));
+            properties.insert("lat".into(), json!(p.y()));
+            Feature {
+                geometry: None,
+                properties,
+            }
+        })
+        .collect();
+    s.insert(Layer {
+        id: "addresses_table".into(),
+        crs: None,
+        features: table,
+    });
+    s.insert(
+        agis_io::reproject(&addresses, Crs::LKS92)
+            .map(|mut l| {
+                l.id = "addresses".into();
+                l
+            })
+            .unwrap(),
+    );
+    s.insert(addresses);
+    s.insert(open("riga/apkaimes_lks92.shp", "apkaimes"));
+    s.insert(lks("riga/delivery_zones_synthetic.geojson", "zones"));
+    s.insert(lks("riga/competitors_synthetic.csv", "shops"));
+    s.insert(lks("riga/daugava_ne10m.geojson", "river"));
+    s.insert(open("riga/apkaimes_indicator_synthetic.csv", "indicator"));
+    s
+}
+
+fn run(s: &mut Session, pipeline: Value) -> agis_core::Result<Value> {
+    agis_ops::run(&pipeline, s, &RunOptions::default())
+}
+
+fn err(s: &mut Session, pipeline: Value) -> String {
+    run(s, pipeline).unwrap_err().to_string()
+}
+
+fn step(op: Value) -> Value {
+    json!({"steps": [op]})
+}
+
+#[test]
+fn every_catalog_example_runs() {
+    let mut s = example_session();
+    let steps: Vec<Value> = agis_ops::CATALOG
+        .iter()
+        .map(|d| serde_json::from_str(d.example).unwrap())
+        .collect();
+    // In catalog order: `buffer` makes the `shop_areas` that later examples use.
+    let answer = run(&mut s, json!({"steps": steps})).unwrap_or_else(|e| panic!("{e}"));
+    let layers = answer["layers"].as_array().unwrap();
+    assert_eq!(layers.len(), 21);
+    for (l, d) in layers.iter().zip(agis_ops::CATALOG) {
+        assert_eq!(l["op"], d.name);
+        assert!(
+            l["features"].as_u64().unwrap() > 0,
+            "{}: empty result",
+            d.name
+        );
+        // Each example is also described on its own.
+        let doc = agis_ops::describe(d.name).unwrap();
+        assert!(
+            serde_json::to_string(&doc).unwrap().len() < 4_000,
+            "{}",
+            d.name
+        );
+    }
+    // Spot checks of what the examples computed.
+    let by_id = |id: &str| s.get(id).unwrap();
+    assert_eq!(by_id("riga").features.len(), 1);
+    assert_eq!(by_id("address_zone").features.len(), 3000);
+    assert_eq!(by_id("nearest_shops").features.len(), 6000, "k = 2");
+    assert_eq!(
+        by_id("zone_counts").features[0].properties["n"]
+            .as_u64()
+            .map(|n| n > 0),
+        Some(true)
+    );
+    assert_eq!(by_id("addresses_points").crs, Some(Crs::WGS84));
+    assert!(by_id("hexes").features.len() > 100);
+    let answer_text = serde_json::to_string(&answer).unwrap();
+    // The answer describes every layer without carrying any of them.
+    assert!(answer_text.len() < 40_000, "{} bytes", answer_text.len());
+}
+
+#[test]
+fn steps_use_session_layers_and_never_overwrite_them() {
+    let mut s = example_session();
+    let answer = run(
+        &mut s,
+        json!({"steps": [
+            {"op": "buffer", "input": "shops", "distance": 100, "as": "zones"},
+            {"op": "area", "input": "zones"}
+        ]}),
+    )
+    .unwrap();
+    // `zones` was taken: the new layer gets another id, and the next step uses the new one.
+    assert_eq!(answer["layers"][0]["id"], "zones_2");
+    assert_eq!(answer["layers"][1]["id"], "zones_area");
+    assert_eq!(s.get("zones_area").unwrap().features.len(), 60);
+    assert_eq!(
+        s.get("zones").unwrap().features.len(),
+        3,
+        "the session's zones are untouched"
+    );
+}
+
+#[test]
+fn errors_say_what_is_wrong_and_how_to_fix_it() {
+    let mut s = example_session();
+    let cases: Vec<(Value, &[&str])> = vec![
+        (
+            step(json!({"op": "bufer", "input": "shops"})),
+            &["unknown operation `bufer`", "did you mean buffer"],
+        ),
+        (
+            step(json!({"op": "buffer", "input": "shops", "distnace": 5})),
+            &[
+                "step 1 (`buffer`)",
+                "unknown field `distnace`",
+                "agis ops buffer",
+            ],
+        ),
+        (
+            step(json!({"op": "buffer", "input": "shops"})),
+            &["missing field `distance`"],
+        ),
+        (
+            step(json!({"op": "buffer", "input": "addresses_wgs84", "distance": 100})),
+            &["EPSG:4326", "reproject", "3059"],
+        ),
+        (
+            step(json!({"op": "buffer", "input": "shop", "distance": 100})),
+            &["no layer `shop`", "shops"],
+        ),
+        (
+            step(json!({"op": "buffer", "input": "shops", "distance": 100, "as": "Shop Areas"})),
+            &["shop_areas"],
+        ),
+        (
+            step(json!({"op": "buffer", "input": "shops", "distance": 1, "segments": 0})),
+            &["`segments`", "1 to 90"],
+        ),
+        (
+            step(json!({"op": "buffer", "input": "shops", "distance": f64::MAX})),
+            &["`distance` must be"],
+        ),
+        (
+            json!({"steps": [
+            {"op": "centroid", "input": "apkaimes", "as": "c"},
+            {"op": "centroid", "input": "apkaimes", "as": "c"}]}),
+            &["`c` is already used"],
+        ),
+        (
+            step(json!({"op": "filter", "input": "apkaimes", "where": "Apkaime = 'Avoti'"})),
+            &["no field `Apkaime`", "did you mean `apkaime`"],
+        ),
+        (
+            step(json!({"op": "filter", "input": "apkaimes", "where": "apkaime = Avoti"})),
+            &["no field `Avoti`", "single quotes"],
+        ),
+        (
+            step(
+                json!({"op": "spatial_join", "input": "addresses", "join": "zones", "predicate": "within_distance"}),
+            ),
+            &["needs `distance`"],
+        ),
+        (
+            step(
+                json!({"op": "spatial_join", "input": "addresses", "join": "zones", "predicate": "near"}),
+            ),
+            &["unknown variant `near`", "within_distance"],
+        ),
+        (
+            step(json!({"op": "nearest", "input": "addresses", "target": "shops", "k": 1000})),
+            &["`k` must be from 1 to 100"],
+        ),
+        (
+            step(json!({"op": "join_table", "input": "apkaimes", "table": "indicator"})),
+            &["`on`", "left_on"],
+        ),
+        (
+            step(
+                json!({"op": "join_table", "input": "apkaimes", "table": "indicator", "on": "name"}),
+            ),
+            &["no field `name`", "apkaime"],
+        ),
+        (
+            step(
+                json!({"op": "aggregate", "input": "zones", "source": "addresses", "stats": [{"fn": "sum"}]}),
+            ),
+            &["needs a `field`"],
+        ),
+        (
+            step(json!({"op": "aggregate", "input": "zones"})),
+            &["`source`", "`by`"],
+        ),
+        (
+            step(json!({"op": "intersect", "input": "apkaimes", "overlay": "shops"})),
+            &["must have polygons", "buffer"],
+        ),
+        (
+            step(json!({"op": "dissolve", "input": "apkaimes", "by": "district"})),
+            &["no field `district`"],
+        ),
+        (
+            step(json!({"op": "points_from_table", "input": "addresses_table", "x": "lon"})),
+            &["`x` and `y`"],
+        ),
+        (
+            step(json!({"op": "grid", "extent": "apkaimes", "size": 1})),
+            &["more than 1000000", "at least"],
+        ),
+        (
+            step(json!({"op": "grid", "extent": [0, 0, 10, 10], "size": 1})),
+            &["give `crs`"],
+        ),
+        (
+            step(json!({"op": "reproject", "input": "shops", "crs": 99999})),
+            &["99999", "65535"],
+        ),
+        (
+            json!({"steps": [{"input": "shops"}]}),
+            &["has no `op`", "buffer"],
+        ),
+        (json!({"step": []}), &["unknown key `step`"]),
+        (json!({"steps": []}), &["nothing to do"]),
+        (
+            json!({"inputs": {"a": "a.csv"}, "steps": [{"op": "bbox", "input": "a"}]}),
+            &["not available here", "`open`"],
+        ),
+    ];
+    for (pipeline, needles) in cases {
+        let e = err(&mut s, pipeline.clone());
+        for n in needles {
+            assert!(e.contains(n), "{pipeline}\n  error: {e}\n  missing: {n}");
+        }
+    }
+}
+
+#[test]
+fn limits_stop_runaway_steps() {
+    let mut s = example_session();
+    let opts = RunOptions {
+        limits: Limits { max_features: 100 },
+        ..Default::default()
+    };
+    let e = agis_ops::run(
+        &json!({"steps": [{"op": "nearest", "input": "addresses", "target": "shops", "k": 5}]}),
+        &mut s,
+        &opts,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("more than the limit of 100"), "{e}");
+    let many: Vec<Value> = (0..101)
+        .map(|i| json!({"op": "bbox", "input": "shops", "as": format!("b{i}")}))
+        .collect();
+    let e = err(&mut s, json!({"steps": many}));
+    assert!(e.contains("more than 100"), "{e}");
+    let long = "a = 1 OR ".repeat(2000) + "a = 1";
+    let e = err(
+        &mut s,
+        step(json!({"op": "filter", "input": "shops", "where": long})),
+    );
+    assert!(e.contains("longer than"), "{e}");
+}
+
+#[test]
+fn warnings_explain_dropped_and_renamed_data() {
+    let mut s = example_session();
+    let answer = run(
+        &mut s,
+        json!({"steps": [
+            {"op": "spatial_join", "input": "zones", "join": "apkaimes", "as": "zones_apk"},
+            {"op": "join_table", "input": "apkaimes", "table": "indicator", "on": "apkaime",
+             "fields": ["value"], "keep_unmatched": false, "as": "apk_value"},
+            {"op": "intersect", "input": "zones", "overlay": "zones", "as": "self"}
+        ]}),
+    )
+    .unwrap();
+    let w = |i: usize| answer["layers"][i]["warnings"].to_string();
+    // Each zone covers several neighbourhoods: only the first is kept, and the answer says so.
+    assert!(
+        w(0).contains("more than one") && w(0).contains("how"),
+        "{}",
+        w(0)
+    );
+    // Joining a layer with itself renames the copied fields instead of losing them.
+    assert!(w(2).contains("depot_2"), "{}", w(2));
+    let fields = s.get("self").unwrap().features[0].properties.clone();
+    assert!(fields.contains_key("depot") && fields.contains_key("depot_2"));
+}
+
+#[test]
+fn invalid_polygons_are_reported_and_still_processed() {
+    let mut s = Session::new();
+    // A bow-tie: the ring crosses itself.
+    let bow = polygon![(x: 0., y: 0.), (x: 10., y: 10.), (x: 10., y: 0.), (x: 0., y: 10.), (x: 0., y: 0.)];
+    let square = polygon![(x: 2., y: -5.), (x: 8., y: -5.), (x: 8., y: 15.), (x: 2., y: 15.)];
+    let layer = |id: &str, g| Layer {
+        id: id.into(),
+        crs: Some(Crs::LKS92),
+        features: vec![Feature {
+            geometry: Some(Geometry::Polygon(g)),
+            properties: Map::new(),
+        }],
+    };
+    s.insert(layer("bow", bow));
+    s.insert(layer("square", square));
+    let answer = run(
+        &mut s,
+        json!({"steps": [
+            {"op": "intersect", "input": "bow", "overlay": "square", "as": "ix"},
+            {"op": "difference", "input": "bow", "overlay": "square", "as": "diff"},
+            {"op": "dissolve", "input": "bow", "as": "fixed"},
+            {"op": "area", "input": "fixed", "as": "fixed_area"}
+        ]}),
+    )
+    .unwrap();
+    let w = answer["layers"][0]["warnings"].to_string();
+    assert!(
+        w.contains("invalid polygons") && w.contains("repaired"),
+        "{w}"
+    );
+    // The square (x from 2 to 8) cuts both lobes of the bow-tie: 9 m² from each. Without the
+    // repair, one lobe would be lost.
+    use geo::Area;
+    let ix = s.get("ix").unwrap().features[0]
+        .geometry
+        .as_ref()
+        .unwrap()
+        .clone();
+    assert_eq!(agis_core::geom::type_name(&ix), "MultiPolygon");
+    assert!(
+        (ix.unsigned_area() - 18.0).abs() < 1e-9,
+        "{}",
+        ix.unsigned_area()
+    );
+    // The union of a bow-tie with nothing is its two valid triangles: 2 × 25 m².
+    let area = s.get("fixed_area").unwrap().features[0].properties["area_m2"]
+        .as_f64()
+        .unwrap();
+    assert!((area - 50.0).abs() < 1e-9, "{area}");
+    use geo::Validation;
+    assert!(
+        s.get("fixed").unwrap().features[0]
+            .geometry
+            .as_ref()
+            .unwrap()
+            .is_valid()
+    );
+}
+
+#[test]
+fn real_polygons_are_valid() {
+    use geo::Validation;
+    for rel in [
+        "riga/apkaimes_lks92.shp",
+        "stress/ne10m_countries_nordic_baltic.geojson",
+    ] {
+        let l = agis_io::open(&path(rel)).unwrap();
+        let invalid = l
+            .features
+            .iter()
+            .filter(|f| !f.geometry.as_ref().unwrap().is_valid())
+            .count();
+        assert_eq!(invalid, 0, "{rel}");
+    }
+}
+
+#[test]
+fn geographic_layers_get_geodesic_measures() {
+    let mut s = Session::new();
+    // One degree of longitude by one of latitude at the equator: about 12 308 km².
+    s.insert(Layer {
+        id: "cell".into(),
+        crs: Some(Crs::WGS84),
+        features: vec![Feature {
+            geometry: Some(Geometry::Polygon(
+                polygon![(x: 0., y: 0.), (x: 1., y: 0.), (x: 1., y: 1.), (x: 0., y: 1.)],
+            )),
+            properties: Map::new(),
+        }],
+    });
+    s.insert(Layer {
+        id: "pt".into(),
+        crs: Some(Crs::WGS84),
+        features: vec![Feature {
+            geometry: Some(Geometry::Point(Point::new(0.5, 0.5))),
+            properties: Map::new(),
+        }],
+    });
+    let answer = run(
+        &mut s,
+        step(json!({"op": "area", "input": "cell", "as": "a"})),
+    )
+    .unwrap();
+    assert!(
+        answer["layers"][0]["warnings"]
+            .to_string()
+            .contains("ellipsoid")
+    );
+    let a = s.get("a").unwrap().features[0].properties["area_m2"]
+        .as_f64()
+        .unwrap();
+    assert!((a / 1e6 - 12_308.8).abs() < 1.0, "{a}");
+}

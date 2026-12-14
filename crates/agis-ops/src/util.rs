@@ -1,0 +1,296 @@
+//! Shared helpers: CRS checks, polygon conversions, merging attributes.
+
+use agis_core::geo_types::{Geometry, MultiPolygon, Polygon};
+use agis_core::{Crs, Error, Feature, Layer, Result};
+use serde_json::{Map, Value};
+use std::borrow::Cow;
+
+pub(crate) fn invalid(msg: impl Into<String>) -> Error {
+    Error::Invalid(msg.into())
+}
+
+/// The layer's CRS, or an error saying how to set it.
+pub(crate) fn crs_of(layer: &Layer) -> Result<Crs> {
+    layer.crs.ok_or_else(|| Error::MissingCrs {
+        layer: layer.id.clone(),
+    })
+}
+
+pub(crate) fn is_geographic(layer: &Layer) -> Result<bool> {
+    match layer.crs {
+        Some(c) => agis_io::crs::is_geographic(c),
+        None => Ok(agis_core::geom::looks_geographic(layer.bbox())),
+    }
+}
+
+/// The UTM zone (WGS84) around the middle of a layer in degrees, as a suggestion.
+fn utm_for(layer: &Layer) -> Option<u32> {
+    let [x0, y0, x1, y1] = layer.bbox()?;
+    let (lon, lat) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    if !(-180.0..=180.0).contains(&lon) || !(-80.0..=84.0).contains(&lat) {
+        return None;
+    }
+    let zone = (((lon + 180.0) / 6.0).floor() as u32).clamp(0, 59) + 1;
+    Some(if lat >= 0.0 {
+        32600 + zone
+    } else {
+        32700 + zone
+    })
+}
+
+/// Distances in degrees mean nothing on the ground, so operations with a distance in metres
+/// refuse layers in a geographic CRS and say what to reproject to.
+pub(crate) fn require_projected(layer: &Layer, param: &str) -> Result<()> {
+    if !is_geographic(layer)? {
+        return Ok(());
+    }
+    let crs = layer
+        .crs
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "degrees".into());
+    let suggestion = match utm_for(layer) {
+        Some(utm) if layer.bbox().is_some_and(|b| in_latvia(&b)) => {
+            "3059 (LKS-92 / Latvia TM)".to_string() + &format!(" or {utm} (its UTM zone)")
+        }
+        Some(utm) => format!("{utm} (the UTM zone of its middle)"),
+        None => "a projected CRS in metres".into(),
+    };
+    Err(invalid(format!(
+        "layer `{}` is in {crs}, where `{param}` would be in degrees; reproject it first to a \
+         CRS in metres, for example {{\"op\": \"reproject\", \"input\": \"{}\", \"crs\": ...}} \
+         with {suggestion}",
+        layer.id, layer.id
+    )))
+}
+
+fn in_latvia(b: &[f64; 4]) -> bool {
+    b[0] >= 20.0 && b[2] <= 29.0 && b[1] >= 55.0 && b[3] <= 58.5
+}
+
+/// `other` in the CRS of `base`: reprojected, with a warning, when they differ.
+pub(crate) fn align<'a>(
+    base: &Layer,
+    other: &'a Layer,
+    warnings: &mut Vec<String>,
+) -> Result<Cow<'a, Layer>> {
+    let to = crs_of(base)?;
+    let from = crs_of(other)?;
+    if from == to {
+        return Ok(Cow::Borrowed(other));
+    }
+    warnings.push(format!(
+        "layer `{}` is in {from} and was reprojected to {to}, the CRS of `{}`, for this step",
+        other.id, base.id
+    ));
+    agis_io::reproject(other, to).map(Cow::Owned)
+}
+
+/// Polygonal geometries as a multipolygon; `None` for anything else.
+pub(crate) fn as_multi_polygon(g: &Geometry<f64>) -> Option<MultiPolygon<f64>> {
+    match g {
+        Geometry::Polygon(p) => Some(MultiPolygon(vec![p.clone()])),
+        Geometry::MultiPolygon(m) => Some(m.clone()),
+        Geometry::Rect(r) => Some(MultiPolygon(vec![r.to_polygon()])),
+        Geometry::Triangle(t) => Some(MultiPolygon(vec![t.to_polygon()])),
+        _ => None,
+    }
+}
+
+pub(crate) fn is_polygonal(g: &Geometry<f64>) -> bool {
+    matches!(
+        g,
+        Geometry::Polygon(_)
+            | Geometry::MultiPolygon(_)
+            | Geometry::Rect(_)
+            | Geometry::Triangle(_)
+    )
+}
+
+/// A multipolygon result as a geometry: `None` when empty, a `Polygon` when it has one part.
+pub(crate) fn from_multi_polygon(mut m: MultiPolygon<f64>) -> Option<Geometry<f64>> {
+    m.0.retain(|p: &Polygon<f64>| p.exterior().0.len() >= 4);
+    match m.0.len() {
+        0 => None,
+        1 => Some(Geometry::Polygon(m.0.pop().expect("one part"))),
+        _ => Some(Geometry::MultiPolygon(m)),
+    }
+}
+
+/// Every polygon of a layer as one multipolygon, for use as an overlay or mask. Errors when
+/// the layer has other geometries.
+pub(crate) fn polygons_of(layer: &Layer, role: &str) -> Result<Vec<(usize, MultiPolygon<f64>)>> {
+    let mut out = vec![];
+    for (i, f) in layer.features.iter().enumerate() {
+        let Some(g) = &f.geometry else { continue };
+        match as_multi_polygon(g) {
+            Some(m) => out.push((i, m)),
+            None => {
+                return Err(invalid(format!(
+                    "the {role} layer `{}` must have polygons, but feature {i} is a {}; use \
+                     `buffer` to turn points or lines into areas",
+                    layer.id,
+                    agis_core::geom::type_name(g)
+                )));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The layer with its invalid polygons (self-intersections, bow-ties, rings that touch)
+/// repaired, as `ST_MakeValid` would: overlays on invalid input can silently lose parts, so
+/// they are fixed first, with a warning. Borrowed as it is when everything is valid.
+pub(crate) fn repaired<'a>(layer: &'a Layer, warnings: &mut Vec<String>) -> Cow<'a, Layer> {
+    use geo::{MakeValid, Validation};
+    let bad: Vec<usize> = crate::par::map(&layer.features, |_, f| {
+        f.geometry
+            .as_ref()
+            .is_some_and(|g| is_polygonal(g) && !g.is_valid())
+    })
+    .into_iter()
+    .enumerate()
+    .filter(|(_, b)| *b)
+    .map(|(i, _)| i)
+    .collect();
+    if bad.is_empty() {
+        return Cow::Borrowed(layer);
+    }
+    let mut fixed = layer.clone();
+    let mut failed = vec![];
+    for &i in &bad {
+        let g = fixed.features[i].geometry.as_mut().expect("has a geometry");
+        let mp = as_multi_polygon(g).expect("polygonal");
+        match mp.make_valid() {
+            Ok(m) => {
+                *g = from_multi_polygon(m).unwrap_or(Geometry::MultiPolygon(MultiPolygon(vec![])))
+            }
+            Err(_) => failed.push(i),
+        }
+    }
+    warnings.push(format!(
+        "{} feature(s) of `{}` have invalid polygons (self-intersections or similar; first: \
+         feature {}) and were repaired for this step with the even-odd rule, like ST_MakeValid",
+        bad.len(),
+        layer.id,
+        bad[0]
+    ));
+    if !failed.is_empty() {
+        warnings.push(format!(
+            "{} of them could not be repaired (first: feature {}) and are used as they are",
+            failed.len(),
+            failed[0]
+        ));
+    }
+    Cow::Owned(fixed)
+}
+
+/// Field names of a layer, in order of first appearance.
+pub(crate) fn field_names(layer: &Layer) -> Vec<String> {
+    layer.fields().into_iter().map(|f| f.name).collect()
+}
+
+/// Checks that every named field exists in the layer.
+pub(crate) fn check_fields(layer: &Layer, names: &[String], param: &str) -> Result<()> {
+    let have = field_names(layer);
+    for n in names {
+        if !have.contains(n) {
+            return Err(invalid(format!(
+                "`{param}`: layer `{}` has no field `{n}`; its fields are: {}",
+                layer.id,
+                if have.is_empty() {
+                    "(none)".into()
+                } else {
+                    have.join(", ")
+                }
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// How fields of a second layer are added to features of the first.
+pub(crate) struct FieldMerge {
+    /// (name in the source, name in the output)
+    pub columns: Vec<(String, String)>,
+}
+
+impl FieldMerge {
+    /// Plans the copy of `fields` (all of `from`'s fields when `None`) into `into`, with an
+    /// optional prefix. A name already taken gets `_2`, `_3`, … and a warning.
+    pub fn plan(
+        into: &Layer,
+        from: &Layer,
+        fields: Option<&[String]>,
+        skip: &[&str],
+        prefix: &str,
+        warnings: &mut Vec<String>,
+    ) -> Result<FieldMerge> {
+        let names = match fields {
+            Some(f) => {
+                check_fields(from, f, "fields")?;
+                f.to_vec()
+            }
+            None => field_names(from)
+                .into_iter()
+                .filter(|n| !skip.contains(&n.as_str()))
+                .collect(),
+        };
+        let mut taken: Vec<String> = field_names(into);
+        let mut renamed = vec![];
+        let mut columns = vec![];
+        for n in names {
+            let wanted = format!("{prefix}{n}");
+            let mut out = wanted.clone();
+            let mut k = 2;
+            while taken.contains(&out) {
+                out = format!("{wanted}_{k}");
+                k += 1;
+            }
+            if out != wanted {
+                renamed.push(format!("`{wanted}` → `{out}`"));
+            }
+            taken.push(out.clone());
+            columns.push((n, out));
+        }
+        if !renamed.is_empty() {
+            warnings.push(format!(
+                "fields of `{}` renamed because `{}` already has them: {} (set `prefix` to \
+                 choose names)",
+                from.id,
+                into.id,
+                renamed.join(", ")
+            ));
+        }
+        Ok(FieldMerge { columns })
+    }
+
+    /// Adds the planned fields of `src` (or nulls, when there is no match) to `props`.
+    pub fn apply(&self, props: &mut Map<String, Value>, src: Option<&Map<String, Value>>) {
+        for (from, to) in &self.columns {
+            let v = src
+                .and_then(|s| s.get(from))
+                .cloned()
+                .unwrap_or(Value::Null);
+            props.insert(to.clone(), v);
+        }
+    }
+}
+
+/// A new layer with the id and CRS of `like`.
+pub(crate) fn layer_like(like: &Layer, features: Vec<Feature>) -> Layer {
+    Layer {
+        id: like.id.clone(),
+        crs: like.crs,
+        features,
+    }
+}
+
+/// Checks a distance-like parameter: finite and within bounds.
+pub(crate) fn check_number(name: &str, v: f64, min: f64, max: f64) -> Result<f64> {
+    if !v.is_finite() || v < min || v > max {
+        return Err(invalid(format!(
+            "`{name}` must be a number from {min} to {max}, got {v}"
+        )));
+    }
+    Ok(v)
+}

@@ -12,7 +12,7 @@ mod session;
 mod stats;
 
 pub use geo_types;
-pub use session::Session;
+pub use session::{Session, sanitize_id};
 pub use stats::{FieldInfo, FieldStats, Inspection, Sample, SampleGeometry, Summary, TopValue};
 
 /// Coordinate reference system, identified by an EPSG code.
@@ -77,6 +77,16 @@ pub enum Error {
     /// A safety limit refused the input or the output path (zip-slip, zip bombs, overwrites).
     #[error("refused: {0}")]
     Refused(String),
+    /// A parameter or pipeline is wrong; the message says which and how to fix it.
+    #[error("{0}")]
+    Invalid(String),
+    /// An error inside one step of a pipeline.
+    #[error("step {step} (`{op}`): {source}")]
+    Step {
+        step: usize,
+        op: String,
+        source: Box<Error>,
+    },
     #[error("not implemented yet: {0}")]
     NotImplemented(&'static str),
 }

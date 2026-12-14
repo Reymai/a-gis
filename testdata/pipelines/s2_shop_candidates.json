@@ -1,0 +1,14 @@
+{
+  "description": "Scenario 2: parts of Riga more than 1 km from any competitor",
+  "inputs": {
+    "shops": "../riga/competitors_synthetic.csv",
+    "apkaimes": "../riga/apkaimes_lks92.zip"
+  },
+  "steps": [
+    {"op": "reproject", "input": "shops", "crs": 3059, "as": "shops_m"},
+    {"op": "buffer", "input": "shops_m", "distance": 1000, "dissolve": true, "as": "shop_areas"},
+    {"op": "difference", "input": "apkaimes", "overlay": "shop_areas", "as": "candidates"},
+    {"op": "area", "input": "candidates", "as": "candidates_area"},
+    {"op": "filter", "input": "candidates_area", "where": "area_m2 > 100000", "as": "large_candidates"}
+  ]
+}
