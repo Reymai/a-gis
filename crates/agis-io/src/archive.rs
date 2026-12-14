@@ -288,11 +288,12 @@ fn list(names: &[&String]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReadLimits, read_capped, unsafe_name};
+    use super::unsafe_name;
 
     #[cfg(unix)]
     #[test]
     fn endless_input_stops_one_byte_past_the_budget() {
+        use super::{ReadLimits, read_capped};
         let limits = ReadLimits {
             max_bytes: 1 << 20,
             ..Default::default()
