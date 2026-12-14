@@ -232,10 +232,10 @@ pub const CATALOG: &[OpDoc] = &[
             INPUT,
             (
                 "where",
-                "e.g. \"value > 1000 AND apkaime LIKE 'A%'\"; = != < > <= >= AND OR NOT IN LIKE ILIKE BETWEEN IS NULL, + - * /, lower upper length abs round (required)",
+                "e.g. \"population > 1000 AND apkaime LIKE 'A%'\"; = != < > <= >= AND OR NOT IN LIKE ILIKE BETWEEN IS NULL, + - * /, lower upper length abs round (required)",
             ),
         ],
-        example: r#"{"op": "filter", "input": "shops", "where": "brand IN ('A', 'B')", "as": "shops_ab"}"#,
+        example: r#"{"op": "filter", "input": "shops", "where": "brand IN ('Rimi', 'Lidl')", "as": "rimi_lidl"}"#,
     },
     OpDoc {
         name: "join_table",

@@ -11,7 +11,8 @@ with 1 000 polygons takes at most 5 seconds. Both hold:
 - The 13 reference tests of `crates/agis-ops/tests/reference.rs` pass and are no longer ignored.
   Against QGIS and GEOS: buffers within 0.0002 % of area (symmetric difference), the candidate
   areas of scenario 2 within 0.0000 %, dissolve within 1.3 × 10⁻¹⁰ relative, simplify vertex for
-  vertex, scenario 3 selects the same 42 parcels.
+  vertex, scenario 3 selects the same 152 parcels. The tests run on the real extracts of
+  #17 (VZD addresses and parcels, OSM supermarkets, Riga population).
 - The benchmark (`cargo run --release -p agis-ops --example bench_spatial_join`; 1 000 jagged
   polygons of 100 vertices, 1 000 000 random points, `within`) takes **1.2 s on 4 threads**
   and 1.7 s on one. CI runs it on every pull request with a 5 s limit.
@@ -89,6 +90,4 @@ with 1 000 polygons takes at most 5 seconds. Both hold:
 
 ## Not done / open
 
-- Test data is still synthetic for addresses, shops and parcels; PR #17 replaces it with real
-  extracts. This branch will be rebased on it once it is merged.
 - The MCP tool `run` comes with the server in stage 3; it calls the same `agis_ops::run`.

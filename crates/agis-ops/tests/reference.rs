@@ -137,7 +137,7 @@ fn by_gid(layer: &Layer) -> BTreeMap<i64, &Feature> {
 fn scenario1_addresses_in_delivery_zones() {
     // QGIS joined in WGS84, both layers being in WGS84; so does this.
     let mut d = Data::default()
-        .with("addresses", open("riga/addresses_synthetic.csv"))
+        .with("addresses", open("riga/addresses_vzd.csv"))
         .with("zones", open("riga/delivery_zones_synthetic.geojson"));
     let out = d.run(
         json!({"op": "spatial_join", "input": "addresses", "join": "zones",
@@ -166,7 +166,7 @@ fn scenario1_addresses_in_delivery_zones() {
 #[test]
 fn scenario1_counts_per_zone() {
     let mut d = Data::default()
-        .with("addresses", open("riga/addresses_synthetic.csv"))
+        .with("addresses", open("riga/addresses_vzd.csv"))
         .with("zones", open("riga/delivery_zones_synthetic.geojson"));
     let out = d.run(
         json!({"op": "aggregate", "input": "zones", "source": "addresses",
@@ -200,7 +200,7 @@ fn competitor_buffers(d: &mut Data) -> Layer {
 
 fn scenario2_data() -> Data {
     Data::default()
-        .with("shops", lks("riga/competitors_synthetic.csv"))
+        .with("shops", lks("riga/supermarkets_osm.csv"))
         .with("apkaimes", open("riga/apkaimes_lks92.shp"))
 }
 
@@ -293,7 +293,7 @@ fn scenario3_river_buffer_200m() {
 fn scenario3_parcels_near_river() {
     let mut d = Data::default()
         .with("river", lks("riga/daugava_ne10m.geojson"))
-        .with("parcels", open("riga/parcels_synthetic.geojson"));
+        .with("parcels", open("riga/parcels_vzd.geojson"));
     d.run(
         json!({"op": "buffer", "input": "river", "distance": 200, "segments": 32,
         "dissolve": true, "as": "near_river"}),
@@ -302,11 +302,16 @@ fn scenario3_parcels_near_river() {
         json!({"op": "spatial_join", "input": "parcels", "join": "near_river",
         "keep_unmatched": false, "fields": []}),
     );
-    let mut actual: Vec<i64> = out.features.iter().map(|f| int(f, "parcel_id")).collect();
+    // Cadastral numbers are text with leading zeros.
+    let mut actual: Vec<String> = out
+        .features
+        .iter()
+        .map(|f| f.properties["parcel_id"].as_str().unwrap().to_string())
+        .collect();
     actual.sort();
-    let expected: Vec<i64> = csv_rows("reference/s3_parcel_ids.csv")
+    let expected: Vec<String> = csv_rows("reference/s3_parcel_ids.csv")
         .into_iter()
-        .map(|r| r[0].parse().unwrap())
+        .map(|r| r[0].clone())
         .collect();
     assert_eq!(actual, expected);
 }
@@ -315,17 +320,17 @@ fn scenario3_parcels_near_river() {
 fn scenario4_join_csv_by_name() {
     let mut d = Data::default()
         .with("apkaimes", open("riga/apkaimes_lks92.shp"))
-        .with("indicator", open("riga/apkaimes_indicator_synthetic.csv"));
+        .with("indicator", open("riga/apkaimes_population.csv"));
     let out = d.run(
         json!({"op": "join_table", "input": "apkaimes", "table": "indicator",
-        "on": "apkaime", "fields": ["value"]}),
+        "on": "apkaime", "fields": ["population"]}),
     );
     let actual: BTreeMap<i64, (String, Value)> = out
         .features
         .iter()
         .map(|f| {
             let name = f.properties["apkaime"].as_str().unwrap().to_string();
-            (int(f, "gid"), (name, f.properties["value"].clone()))
+            (int(f, "gid"), (name, f.properties["population"].clone()))
         })
         .collect();
     let rows = csv_rows("reference/s4_apkaimes_indicator.csv");

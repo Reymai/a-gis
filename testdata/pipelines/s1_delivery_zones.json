@@ -1,7 +1,7 @@
 {
   "description": "Scenario 1: which delivery zone each of 3 000 addresses is in, and how many per zone",
   "inputs": {
-    "addresses": "../riga/addresses_synthetic.csv",
+    "addresses": "../riga/addresses_vzd.csv",
     "zones": "../riga/delivery_zones_synthetic.geojson"
   },
   "steps": [

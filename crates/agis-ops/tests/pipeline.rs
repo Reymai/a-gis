@@ -24,7 +24,7 @@ fn lks(rel: &str, id: &str) -> Layer {
 /// The layers the examples of the catalog use (see `agis_ops::CATALOG_INPUTS`).
 fn example_session() -> Session {
     let mut s = Session::new();
-    let addresses = open("riga/addresses_synthetic.csv", "addresses_wgs84");
+    let addresses = open("riga/addresses_vzd.csv", "addresses_wgs84");
     let table: Vec<Feature> = addresses
         .features
         .iter()
@@ -57,9 +57,9 @@ fn example_session() -> Session {
     s.insert(addresses);
     s.insert(open("riga/apkaimes_lks92.shp", "apkaimes"));
     s.insert(lks("riga/delivery_zones_synthetic.geojson", "zones"));
-    s.insert(lks("riga/competitors_synthetic.csv", "shops"));
+    s.insert(lks("riga/supermarkets_osm.csv", "shops"));
     s.insert(lks("riga/daugava_ne10m.geojson", "river"));
-    s.insert(open("riga/apkaimes_indicator_synthetic.csv", "indicator"));
+    s.insert(open("riga/apkaimes_population.csv", "indicator"));
     s
 }
 
@@ -133,7 +133,7 @@ fn steps_use_session_layers_and_never_overwrite_them() {
     // `zones` was taken: the new layer gets another id, and the next step uses the new one.
     assert_eq!(answer["layers"][0]["id"], "zones_2");
     assert_eq!(answer["layers"][1]["id"], "zones_area");
-    assert_eq!(s.get("zones_area").unwrap().features.len(), 60);
+    assert_eq!(s.get("zones_area").unwrap().features.len(), 163);
     assert_eq!(
         s.get("zones").unwrap().features.len(),
         3,
@@ -310,7 +310,7 @@ fn warnings_explain_dropped_and_renamed_data() {
         json!({"steps": [
             {"op": "spatial_join", "input": "zones", "join": "apkaimes", "as": "zones_apk"},
             {"op": "join_table", "input": "apkaimes", "table": "indicator", "on": "apkaime",
-             "fields": ["value"], "keep_unmatched": false, "as": "apk_value"},
+             "fields": ["population"], "keep_unmatched": false, "as": "apk_value"},
             {"op": "intersect", "input": "zones", "overlay": "zones", "as": "self"}
         ]}),
     )

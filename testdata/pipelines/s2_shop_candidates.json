@@ -1,7 +1,7 @@
 {
   "description": "Scenario 2: parts of Riga more than 1 km from any competitor",
   "inputs": {
-    "shops": "../riga/competitors_synthetic.csv",
+    "shops": "../riga/supermarkets_osm.csv",
     "apkaimes": "../riga/apkaimes_lks92.zip"
   },
   "steps": [

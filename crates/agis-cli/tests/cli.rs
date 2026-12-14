@@ -162,7 +162,7 @@ fn runs_the_scenario_pipelines() {
 
     let answer = json(&["run", &path("pipelines/s3_parcels_near_river.json")]);
     assert_eq!(
-        answer["layers"][1]["features"], 42,
+        answer["layers"][1]["features"], 152,
         "as many as the QGIS reference"
     );
 
@@ -176,7 +176,7 @@ fn runs_the_scenario_pipelines() {
 fn run_writes_outputs_only_after_every_step() {
     let dir = tempfile::tempdir().unwrap();
     let pipeline = serde_json::json!({
-        "inputs": {"shops": path("riga/competitors_synthetic.csv")},
+        "inputs": {"shops": path("riga/supermarkets_osm.csv")},
         "steps": [
             {"op": "reproject", "input": "shops", "crs": 3059, "as": "shops_m"},
             {"op": "buffer", "input": "shops_m", "distance": 500, "as": "areas"}
@@ -190,7 +190,7 @@ fn run_writes_outputs_only_after_every_step() {
     assert_eq!(answer["outputs"].as_array().unwrap().len(), 2);
     assert!(dir.path().join("areas.geojson").exists());
     let back = json(&["open", dir.path().join("shops.csv").to_str().unwrap()]);
-    assert_eq!(back["features"], 60);
+    assert_eq!(back["features"], 163);
 
     // Existing outputs: refused before any step runs, unless --overwrite.
     let again = agis(&["run", file]);
@@ -200,7 +200,7 @@ fn run_writes_outputs_only_after_every_step() {
 
     // A failing step writes nothing.
     let bad = serde_json::json!({
-        "inputs": {"shops": path("riga/competitors_synthetic.csv")},
+        "inputs": {"shops": path("riga/supermarkets_osm.csv")},
         "steps": [{"op": "buffer", "input": "shops", "distance": 500, "as": "areas"}],
         "outputs": {"areas": "never.geojson"}
     });
@@ -216,7 +216,7 @@ fn run_writes_outputs_only_after_every_step() {
 
     // A failing output leaves none of the others behind.
     let half = serde_json::json!({
-        "inputs": {"shops": path("riga/competitors_synthetic.csv")},
+        "inputs": {"shops": path("riga/supermarkets_osm.csv")},
         "steps": [{"op": "bbox", "input": "shops", "as": "box"}],
         "outputs": {"box": "fine.geojson", "shops": "no_such_dir/shops.csv"}
     });
@@ -272,9 +272,9 @@ fn input_size_limit_can_be_raised() {
 fn outputs_are_byte_for_byte_reproducible() {
     let pipeline = serde_json::json!({
         "inputs": {
-            "shops": path("riga/competitors_synthetic.csv"),
+            "shops": path("riga/supermarkets_osm.csv"),
             "apkaimes": path("riga/apkaimes_lks92.zip"),
-            "addresses": path("riga/addresses_synthetic.csv"),
+            "addresses": path("riga/addresses_vzd.csv"),
             "river": path("riga/daugava_ne10m.geojson")
         },
         "steps": [
