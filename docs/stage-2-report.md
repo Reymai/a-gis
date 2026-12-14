@@ -41,8 +41,10 @@ with 1 000 polygons takes at most 5 seconds. Both hold:
   themselves or each other, holes stay inside), and gives the same vertices as GEOS 3.12.
 - **Pipelines** (`agis-ops/src/pipeline.rs`, `agis run file.json`): named inputs, up to 100
   steps, named outputs. Everything is checked before the first step runs (names, duplicate
-  results, output formats and existing files), outputs are written only after every step has
-  succeeded, and an error names the step and the operation. `testdata/pipelines/` has the five
+  results, output formats, existing files, two outputs to one file), outputs are written only
+  after every step has succeeded and then together (all under temporary names first, then moved
+  into place), an error names the step and the operation, and a failed pipeline removes the
+  layers it added to the session. `testdata/pipelines/` has the five
   scenarios. The CLI and the future MCP server call the same `execute` and `run`.
 
 ## Decisions
