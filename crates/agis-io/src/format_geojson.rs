@@ -94,11 +94,16 @@ pub(crate) fn read(text: &str, path: &Path, id: String) -> Result<Read> {
     })
 }
 
+/// The most decimals coordinates are rounded to; f64 holds about 15–17 significant digits.
+pub(crate) const MAX_PRECISION: u32 = 15;
+
 /// Rounds to `precision` decimals (when given) and never gives `-0`.
 pub(crate) fn round(v: f64, precision: Option<u32>) -> f64 {
     let r = match precision {
         Some(p) => {
-            let k = 10f64.powi(p as i32);
+            // 10^15 times a coordinate still fits in f64; beyond that rounding is meaningless
+            // and 10^309 is infinite.
+            let k = 10f64.powi(p.min(MAX_PRECISION) as i32);
             (v * k).round() / k
         }
         None => v,

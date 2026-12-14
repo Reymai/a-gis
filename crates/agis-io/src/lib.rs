@@ -298,9 +298,18 @@ pub fn export_with(layer: &Layer, path: &Path, opts: &ExportOptions) -> Result<E
         Some(c) => Some(crs::is_geographic(c)?),
         None => None,
     };
-    let precision = opts
-        .precision
-        .or_else(|| geographic.map(|g| if g { 9 } else { 4 }));
+    let precision = match opts.precision {
+        Some(p) if p > format_geojson::MAX_PRECISION => {
+            warnings.push(format!(
+                "precision {p} is more than a 64-bit number holds; using {}",
+                format_geojson::MAX_PRECISION
+            ));
+            Some(format_geojson::MAX_PRECISION)
+        }
+        Some(p) => Some(p),
+        None => geographic.map(|g| if g { 9 } else { 4 }),
+    };
+    let mut stale = vec![];
     let files: Vec<(PathBuf, Vec<u8>)> = match format {
         Format::GeoJson => vec![(path.to_path_buf(), format_geojson::write(layer, precision)?)],
         Format::Csv => vec![(
@@ -309,6 +318,14 @@ pub fn export_with(layer: &Layer, path: &Path, opts: &ExportOptions) -> Result<E
                 layer,
                 precision,
                 geographic.unwrap_or_else(|| geom::looks_geographic(layer.bbox())),
+                if path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("tsv"))
+                {
+                    b'\t'
+                } else {
+                    b','
+                },
             )?,
         )],
         Format::Shapefile => {
@@ -324,13 +341,20 @@ pub fn export_with(layer: &Layer, path: &Path, opts: &ExportOptions) -> Result<E
             }
             let (files, w) = format_shp::write(layer)?;
             warnings.extend(w);
+            // Sidecars a reader would pick up but this dataset does not have: an old `.prj`
+            // would give the new data the wrong CRS, an old spatial index the wrong records.
+            stale = ["prj", "cpg", "qix", "sbn", "sbx", "qpj"]
+                .into_iter()
+                .filter(|ext| !files.iter().any(|(e, _)| e == ext))
+                .map(|ext| path.with_extension(ext))
+                .collect();
             files
                 .into_iter()
                 .map(|(ext, bytes)| (path.with_extension(ext), bytes))
                 .collect()
         }
     };
-    let bytes = output::write_files(&files, &opts.policy)?;
+    let bytes = output::write_files(&files, &stale, &opts.policy)?;
     Ok(Exported {
         path: files[0].0.display().to_string(),
         format,

@@ -283,7 +283,12 @@ fn cell(v: Option<&Value>) -> String {
 /// Values are written as they are: cells starting with `=`, `+`, `-` or `@` are not escaped,
 /// since they are data (negative numbers among them). A spreadsheet may read such cells as
 /// formulas; the output is meant for GIS tools and scripts.
-pub(crate) fn write(layer: &Layer, precision: Option<u32>, geographic: bool) -> Result<Vec<u8>> {
+pub(crate) fn write(
+    layer: &Layer,
+    precision: Option<u32>,
+    geographic: bool,
+    delimiter: u8,
+) -> Result<Vec<u8>> {
     let fields: Vec<String> = layer.fields().into_iter().map(|f| f.name).collect();
     let has_geom = layer.features.iter().any(|f| f.geometry.is_some());
     let all_points = layer
@@ -305,7 +310,9 @@ pub(crate) fn write(layer: &Layer, precision: Option<u32>, geographic: bool) -> 
     } else {
         vec!["geometry_wkt"]
     };
-    let mut w = csv::Writer::from_writer(Vec::new());
+    let mut w = csv::WriterBuilder::new()
+        .delimiter(delimiter)
+        .from_writer(Vec::new());
     let io = |e: csv::Error| Error::Write {
         path: layer.id.clone(),
         message: e.to_string(),

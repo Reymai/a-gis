@@ -280,3 +280,100 @@ fn unknown_crs_in_a_file_is_a_warning_not_an_error() {
     };
     assert!(agis_io::open_with(&gj, &given).is_err());
 }
+
+fn point_layer(crs: Option<Crs>, props: serde_json::Value) -> Layer {
+    Layer {
+        id: "p".into(),
+        crs,
+        features: vec![Feature {
+            geometry: Some(Geometry::Point(Point::new(506000.0, 312000.0))),
+            properties: props.as_object().unwrap().clone(),
+        }],
+    }
+}
+
+#[test]
+fn overwriting_a_shapefile_removes_sidecars_it_no_longer_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("b.shp");
+    let with_crs = point_layer(Some(Crs::LKS92), json!({"n": 1}));
+    agis_io::export_with(&with_crs, &out, &ExportOptions::default()).unwrap();
+    assert!(dir.path().join("b.prj").exists());
+    std::fs::write(dir.path().join("b.qix"), b"old index").unwrap();
+
+    let without = point_layer(None, json!({"n": 2}));
+    // Without overwrite, the old files (the .prj among them) are left alone.
+    assert!(agis_io::export_with(&without, &out, &ExportOptions::default()).is_err());
+    let opts = ExportOptions {
+        policy: agis_io::WritePolicy {
+            overwrite: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    agis_io::export_with(&without, &out, &opts).unwrap();
+    assert!(!dir.path().join("b.prj").exists());
+    assert!(!dir.path().join("b.qix").exists());
+    let back = agis_io::open_with(&out, &OpenOptions::default()).unwrap();
+    assert_eq!(back.layer.crs, None);
+    assert_eq!(back.layer.features[0].properties["n"], 2);
+}
+
+#[test]
+fn large_integers_keep_every_digit_in_a_shapefile() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("big.shp");
+    let layer = point_layer(
+        Some(Crs::LKS92),
+        json!({"big": 1234567890123456789_i64, "small": 9007199254740992_i64}),
+    );
+    let done = agis_io::export_with(&layer, &out, &ExportOptions::default()).unwrap();
+    assert!(
+        done.warnings
+            .iter()
+            .any(|w| w.contains("2^53") && w.contains("big") && !w.contains("small")),
+        "{:?}",
+        done.warnings
+    );
+    let back = agis_io::open(&out).unwrap();
+    let p = &back.features[0].properties;
+    assert_eq!(p["big"], "1234567890123456789");
+    assert_eq!(p["small"], 9007199254740992_i64);
+}
+
+#[test]
+fn tsv_export_uses_tabs() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("a.tsv");
+    let layer = point_layer(Some(Crs::LKS92), json!({"name": "a,b"}));
+    agis_io::export_with(&layer, &out, &ExportOptions::default()).unwrap();
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(text.starts_with("name\tx\ty\n"), "{text}");
+    let opts = OpenOptions {
+        crs: Some(Crs::LKS92),
+        ..Default::default()
+    };
+    let back = agis_io::open_with(&out, &opts).unwrap().layer;
+    assert_eq!(back.features[0].properties["name"], "a,b");
+    assert_eq!(back.features[0].geometry, layer.features[0].geometry);
+}
+
+#[test]
+fn huge_precision_is_capped() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("p.geojson");
+    let layer = point_layer(Some(Crs::LKS92), json!({}));
+    let opts = ExportOptions {
+        precision: Some(400),
+        ..Default::default()
+    };
+    let done = agis_io::export_with(&layer, &out, &opts).unwrap();
+    assert!(
+        done.warnings.iter().any(|w| w.contains("using 15")),
+        "{:?}",
+        done.warnings
+    );
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(!text.contains("NaN"), "{text}");
+    serde_json::from_str::<serde_json::Value>(&text).unwrap();
+}

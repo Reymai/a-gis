@@ -198,7 +198,7 @@ pub(crate) fn read(parts: ShapefileParts, path: &Path, encoding: Option<&str>) -
                 let whole = records.iter().all(|r| match &r[name] {
                     Value::Number(n) => n
                         .as_f64()
-                        .is_some_and(|x| x.fract() == 0.0 && x.abs() < 9.0e15),
+                        .is_some_and(|x| x.fract() == 0.0 && x.abs() <= 9_007_199_254_740_992.0),
                     Value::Null => true,
                     _ => false,
                 });
@@ -391,12 +391,52 @@ pub(crate) fn write(layer: &Layer) -> Result<(Files, Vec<String>)> {
             renamed.join(", ")
         ));
     }
+    // dBase numbers are read and written through f64, which holds integers exactly only up to
+    // 2^53; larger integers are stored as text so that no digit is lost.
+    const MAX_EXACT: i128 = 1 << 53;
+    let kinds: Vec<&str> = fields
+        .iter()
+        .map(|fi| {
+            let exact = |v: &Value| match v {
+                Value::Number(n) => n
+                    .as_i64()
+                    .map(i128::from)
+                    .or_else(|| n.as_u64().map(i128::from))
+                    .is_some_and(|i| i.abs() <= MAX_EXACT),
+                _ => true,
+            };
+            if fi.kind == "integer"
+                && !layer
+                    .features
+                    .iter()
+                    .filter_map(|f| f.properties.get(&fi.name))
+                    .all(exact)
+            {
+                "text"
+            } else {
+                fi.kind
+            }
+        })
+        .collect();
+    let as_text: Vec<&str> = fields
+        .iter()
+        .zip(&kinds)
+        .filter(|(fi, k)| fi.kind != **k)
+        .map(|(fi, _)| fi.name.as_str())
+        .collect();
+    if !as_text.is_empty() {
+        warnings.push(format!(
+            "dBase numbers hold integers exactly only up to 2^53 (9007199254740992): stored as \
+             text {}",
+            as_text.join(", ")
+        ));
+    }
     let mut builder = TableWriterBuilder::new();
     let mut truncated = vec![];
-    for (fi, name) in fields.iter().zip(&dbf_names) {
+    for ((fi, name), kind) in fields.iter().zip(&dbf_names).zip(&kinds) {
         let fname = dbase::FieldName::try_from(name.as_str())
             .map_err(|e| err(format!("field `{}`: {e:?}", fi.name)))?;
-        builder = match fi.kind {
+        builder = match *kind {
             "integer" => builder.add_numeric_field(fname, 18, 0),
             "number" => builder.add_numeric_field(fname, 24, 15),
             "boolean" => builder.add_logical_field(fname),
@@ -430,9 +470,9 @@ pub(crate) fn write(layer: &Layer) -> Result<(Files, Vec<String>)> {
         let mut w = shapefile::Writer::new(shape_writer, table);
         for (i, f) in layer.features.iter().enumerate() {
             let mut record = dbase::Record::default();
-            for (fi, name) in fields.iter().zip(&dbf_names) {
+            for ((fi, name), kind) in fields.iter().zip(&dbf_names).zip(&kinds) {
                 let v = f.properties.get(&fi.name);
-                let value = match fi.kind {
+                let value = match *kind {
                     "integer" | "number" => FieldValue::Numeric(v.and_then(Value::as_f64)),
                     "boolean" => FieldValue::Logical(v.and_then(Value::as_bool)),
                     _ => {
