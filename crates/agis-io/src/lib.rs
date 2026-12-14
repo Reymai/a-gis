@@ -1,19 +1,410 @@
 //! A-GIS I/O: GeoJSON, CSV with coordinates or WKT, Shapefile (also zipped), reprojection.
+//!
+//! [`open`] reads a file into a [`Layer`]; [`export`] writes one. Both choose the format from
+//! the extension. [`summary`] and [`inspect`] are the JSON answers of the `open` and `inspect`
+//! commands, with the CRS described and its accuracy warnings attached.
 
-use agis_core::{Crs, Error, Layer, Result};
-use std::path::Path;
+use agis_core::{Crs, Error, Layer, Result, geom};
+use serde::Serialize;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+mod archive;
+pub mod crs;
+mod format_csv;
+mod format_geojson;
+mod format_shp;
+mod output;
+
+pub use archive::ArchiveLimits;
+pub use crs::{CrsInfo, reproject, reproject_in_place};
+pub use format_csv::CsvColumns;
+pub use output::WritePolicy;
+
+/// File formats of the MVP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    GeoJson,
+    Csv,
+    Shapefile,
+}
+
+const SUPPORTED: &str = "supported: GeoJSON (.geojson, .json), CSV (.csv, .tsv), Shapefile \
+                         (.shp, or zipped as .zip); GeoPackage, FlatGeobuf, GeoParquet and KML \
+                         come in a later version";
+
+impl Format {
+    /// `geojson`, `json`, `csv`, `tsv`, `shp`, `shapefile`, case-insensitive.
+    pub fn from_name(name: &str) -> Result<Format> {
+        match name.trim_start_matches('.').to_ascii_lowercase().as_str() {
+            "geojson" | "json" => Ok(Format::GeoJson),
+            "csv" | "tsv" => Ok(Format::Csv),
+            "shp" | "shapefile" => Ok(Format::Shapefile),
+            other => Err(Error::UnsupportedFormat {
+                format: other.to_string(),
+                hint: SUPPORTED.to_string(),
+            }),
+        }
+    }
+
+    fn from_path(path: &Path) -> Result<Format> {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if ext.is_empty() {
+            return Err(Error::UnsupportedFormat {
+                format: path.display().to_string(),
+                hint: format!("the file has no extension; {SUPPORTED}"),
+            });
+        }
+        Format::from_name(ext)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Format::GeoJson => "geojson",
+            Format::Csv => "csv",
+            Format::Shapefile => "shapefile",
+        }
+    }
+}
+
+/// How to read a file. Everything is optional.
+#[derive(Debug, Clone, Default)]
+pub struct OpenOptions {
+    /// The CRS of the data. Overrides what the file says (with a warning when they differ);
+    /// needed when the file says nothing and the coordinates are not degrees.
+    pub crs: Option<Crs>,
+    /// The layer id; by default the file name without extension.
+    pub layer_id: Option<String>,
+    /// CSV geometry columns, when their names are not the usual ones.
+    pub csv: CsvColumns,
+    /// Text encoding of a Shapefile's `.dbf` when it has no `.cpg`, such as `windows-1257`.
+    pub encoding: Option<String>,
+    pub archive_limits: ArchiveLimits,
+}
+
+/// A layer read from a file, with what the agent should know about how it was read.
+#[derive(Debug, Clone)]
+pub struct Opened {
+    pub layer: Layer,
+    pub format: Format,
+    pub warnings: Vec<String>,
+}
 
 /// Reads a file into a layer. The format is chosen from the extension.
-pub fn open(_path: &Path) -> Result<Layer> {
-    Err(Error::NotImplemented("io::open"))
+pub fn open(path: &Path) -> Result<Layer> {
+    open_with(path, &OpenOptions::default()).map(|o| o.layer)
 }
 
-/// Writes a layer to `path` in the format given by the extension, in `crs`.
-pub fn export(_layer: &Layer, _path: &Path, _crs: Option<Crs>) -> Result<u64> {
-    Err(Error::NotImplemented("io::export"))
+enum Source {
+    File(PathBuf, Format),
+    /// A zip archive and optionally the Shapefile inside it (`data.zip/roads.shp`).
+    Zip(PathBuf, Option<String>),
 }
 
-/// Reprojects every geometry of a layer into `to`.
-pub fn reproject(_layer: &Layer, _to: Crs) -> Result<Layer> {
-    Err(Error::NotImplemented("io::reproject"))
+fn locate(path: &Path) -> Result<Source> {
+    let is_zip = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+    if path.is_file() {
+        return Ok(if is_zip(path) {
+            Source::Zip(path.to_path_buf(), None)
+        } else {
+            Source::File(path.to_path_buf(), Format::from_path(path)?)
+        });
+    }
+    for zip in path.ancestors().skip(1) {
+        if is_zip(zip) && zip.is_file() {
+            let inner = path
+                .strip_prefix(zip)
+                .expect("an ancestor")
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            return Ok(Source::Zip(zip.to_path_buf(), Some(inner)));
+        }
+    }
+    let message = if path.is_dir() {
+        "it is a directory; give a file inside it".to_string()
+    } else {
+        let cwd = std::env::current_dir()
+            .map(|d| d.display().to_string())
+            .unwrap_or_default();
+        format!("no such file; check the path (relative paths start from `{cwd}`)")
+    };
+    Err(Error::Read {
+        path: path.display().to_string(),
+        message,
+    })
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("layer")
+        .to_string()
+}
+
+fn read_file(path: &Path) -> Result<Vec<u8>> {
+    std::fs::read(path).map_err(|e| Error::Read {
+        path: path.display().to_string(),
+        message: e.to_string(),
+    })
+}
+
+/// Reads a file into a layer, with options and warnings.
+pub fn open_with(path: &Path, opts: &OpenOptions) -> Result<Opened> {
+    let mut warnings = vec![];
+    // The CRS the file states, and whether a missing one may be assumed to be WGS84 degrees
+    // without a warning (GeoJSON by definition, CSV with lon/lat columns).
+    let (mut layer, format, declared, wgs84_by_default, has_geometry) = match locate(path)? {
+        Source::File(p, Format::GeoJson) => {
+            let text = String::from_utf8(read_file(&p)?).map_err(|_| Error::Read {
+                path: p.display().to_string(),
+                message: "GeoJSON must be UTF-8 text".into(),
+            })?;
+            let r = format_geojson::read(&text, &p, stem(&p))?;
+            warnings.extend(r.warnings);
+            let has = r.layer.features.iter().any(|f| f.geometry.is_some());
+            (r.layer, Format::GeoJson, r.declared_crs, true, has)
+        }
+        Source::File(p, Format::Csv) => {
+            let r = format_csv::read(&read_file(&p)?, &p, stem(&p), &opts.csv)?;
+            warnings.extend(r.warnings);
+            (r.layer, Format::Csv, None, r.lon_lat, r.has_geometry)
+        }
+        Source::File(p, Format::Shapefile) => {
+            let parts = format_shp::parts_from_disk(&p)?;
+            let r = format_shp::read(parts, &p, opts.encoding.as_deref())?;
+            warnings.extend(r.warnings);
+            (r.layer, Format::Shapefile, r.declared_crs, false, true)
+        }
+        Source::Zip(zip, inner) => {
+            let parts = archive::read_shapefile(&zip, inner.as_deref(), opts.archive_limits)?;
+            let r = format_shp::read(parts, &zip, opts.encoding.as_deref())?;
+            warnings.extend(r.warnings);
+            (r.layer, Format::Shapefile, r.declared_crs, false, true)
+        }
+    };
+    if let Some(id) = &opts.layer_id {
+        layer.id = id.clone();
+    }
+
+    let bbox = layer.bbox();
+    layer.crs = match (opts.crs, declared) {
+        (Some(given), Some(file)) if given != file => {
+            warnings.push(format!(
+                "the file says {file}, but {given} was given and is used; this does not move \
+                 the coordinates (use export with a crs, or reproject, for that)"
+            ));
+            Some(given)
+        }
+        (Some(given), _) => Some(given),
+        (None, Some(file)) => Some(file),
+        (None, None) if !has_geometry || bbox.is_none() => None,
+        (None, None) if geom::looks_geographic(bbox) => {
+            if !wgs84_by_default {
+                warnings.push(
+                    "the file does not say its CRS; the coordinates look like degrees, so \
+                     EPSG:4326 (WGS84) is assumed. Pass `crs` (CLI: --source-crs) if that is \
+                     wrong"
+                        .to_string(),
+                );
+            }
+            Some(Crs::WGS84)
+        }
+        (None, None) => {
+            warnings.push(
+                "the file does not say its CRS and the coordinates are not degrees; pass `crs`, \
+                 for example \"crs\": 3059 for LKS-92 / Latvia TM (CLI: --source-crs 3059)"
+                    .to_string(),
+            );
+            None
+        }
+    };
+    if let Some(crs) = layer.crs
+        && let Err(e) = crs::info(crs)
+    {
+        // A code the caller gave must work; one the file gave is reported and dropped.
+        if opts.crs.is_some() {
+            return Err(e);
+        }
+        warnings.push(format!("{e}; the layer is left without a CRS"));
+        layer.crs = None;
+    }
+    Ok(Opened {
+        layer,
+        format,
+        warnings,
+    })
+}
+
+/// How to write a layer.
+#[derive(Debug, Clone, Default)]
+pub struct ExportOptions {
+    /// The format; by default from the extension of the path.
+    pub format: Option<Format>,
+    /// Reproject into this CRS before writing.
+    pub crs: Option<Crs>,
+    /// Decimals of coordinates in GeoJSON and CSV. By default 9 in degrees (about 0.1 mm)
+    /// and 4 in projected units (0.1 mm in metres), which also makes the output the same on
+    /// every platform. Shapefiles keep full precision.
+    pub precision: Option<u32>,
+    pub policy: WritePolicy,
+}
+
+/// What `export` tells the agent.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Exported {
+    pub path: String,
+    pub format: Format,
+    /// Every file written; a Shapefile is several.
+    pub files: Vec<String>,
+    pub bytes: u64,
+    pub features: usize,
+    pub crs: Option<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+/// Writes a layer to `path` in the format given by the extension, in `crs` (reprojecting when
+/// it differs from the layer's). Refuses to overwrite. Returns the bytes written.
+pub fn export(layer: &Layer, path: &Path, crs: Option<Crs>) -> Result<u64> {
+    let opts = ExportOptions {
+        crs,
+        ..Default::default()
+    };
+    export_with(layer, path, &opts).map(|e| e.bytes)
+}
+
+/// Writes a layer, with options.
+pub fn export_with(layer: &Layer, path: &Path, opts: &ExportOptions) -> Result<Exported> {
+    let format = match opts.format {
+        Some(f) => f,
+        None => Format::from_path(path)?,
+    };
+    let mut warnings = vec![];
+    let reprojected;
+    let layer = match opts.crs {
+        Some(to) if layer.crs != Some(to) => {
+            for c in layer.crs.into_iter().chain([to]) {
+                warnings.extend(crs::datum_warning(c));
+            }
+            reprojected = reproject(layer, to)?;
+            &reprojected
+        }
+        _ => layer,
+    };
+    let geographic = match layer.crs {
+        Some(c) => Some(crs::is_geographic(c)?),
+        None => None,
+    };
+    let precision = opts
+        .precision
+        .or_else(|| geographic.map(|g| if g { 9 } else { 4 }));
+    let files: Vec<(PathBuf, Vec<u8>)> = match format {
+        Format::GeoJson => vec![(path.to_path_buf(), format_geojson::write(layer, precision)?)],
+        Format::Csv => vec![(
+            path.to_path_buf(),
+            format_csv::write(
+                layer,
+                precision,
+                geographic.unwrap_or_else(|| geom::looks_geographic(layer.bbox())),
+            )?,
+        )],
+        Format::Shapefile => {
+            let (files, w) = format_shp::write(layer)?;
+            warnings.extend(w);
+            files
+                .into_iter()
+                .map(|(ext, bytes)| (path.with_extension(ext), bytes))
+                .collect()
+        }
+    };
+    let bytes = output::write_files(&files, &opts.policy)?;
+    Ok(Exported {
+        path: files[0].0.display().to_string(),
+        format,
+        files: files.iter().map(|(p, _)| p.display().to_string()).collect(),
+        bytes,
+        features: layer.features.len(),
+        crs: layer.crs.map(|c| c.epsg),
+        warnings,
+    })
+}
+
+fn crs_value(layer: &Layer) -> (Value, Vec<String>) {
+    let has_geometry = layer.features.iter().any(|f| f.geometry.is_some());
+    match layer.crs {
+        Some(c) => match crs::info(c) {
+            Ok(info) => {
+                let w = info.warning.clone().into_iter().collect();
+                (serde_json::to_value(info).expect("serialisable"), w)
+            }
+            Err(e) => (Value::from(c.epsg), vec![e.to_string()]),
+        },
+        None if has_geometry => (
+            Value::Null,
+            vec![format!(
+                "layer `{}` has no CRS; pass `crs` when opening, for example \"crs\": 3059 \
+                 (CLI: --source-crs 3059)",
+                layer.id
+            )],
+        ),
+        None => (Value::Null, vec![]),
+    }
+}
+
+/// Rounds the coordinates in an answer (`bbox`, sample `coordinates`) to 0.1 mm, so the agent
+/// does not read float noise such as `495970.00015000015`.
+fn round_coords(v: &mut Value, precision: u32) {
+    match v {
+        Value::Object(o) => {
+            for (k, x) in o.iter_mut() {
+                if matches!(k.as_str(), "bbox" | "coordinates") {
+                    if let Value::Array(a) = x {
+                        for n in a.iter_mut() {
+                            if let Some(f) = n.as_f64() {
+                                *n = Value::from(format_geojson::round(f, Some(precision)));
+                            }
+                        }
+                    }
+                } else {
+                    round_coords(x, precision);
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| round_coords(x, precision)),
+        _ => {}
+    }
+}
+
+fn with_crs(mut v: Value, layer: &Layer) -> Value {
+    let (crs, warnings) = crs_value(layer);
+    let geographic = match layer.crs {
+        Some(c) => crs::is_geographic(c).unwrap_or(false),
+        None => geom::looks_geographic(layer.bbox()),
+    };
+    round_coords(&mut v, if geographic { 9 } else { 4 });
+    let obj = v.as_object_mut().expect("a struct serialises to an object");
+    obj.insert("crs".into(), crs);
+    if !warnings.is_empty() {
+        obj.insert("warnings".into(), Value::from(warnings));
+    }
+    v
+}
+
+/// The answer of `open`: id, feature count, geometry types, CRS, bounds and fields.
+pub fn summary(layer: &Layer) -> Value {
+    with_crs(
+        serde_json::to_value(layer.summary()).expect("serialisable"),
+        layer,
+    )
+}
+
+/// The answer of `inspect`: the summary plus sample features and field statistics.
+pub fn inspect(layer: &Layer) -> Value {
+    with_crs(
+        serde_json::to_value(layer.inspect()).expect("serialisable"),
+        layer,
+    )
 }
