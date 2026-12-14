@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  MAX_BINARY_BYTES: 10485760 # 10 MB, from the spec
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: rustfmt }
+      - run: cargo fmt --all --check
+
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.90
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --all-targets
+
+  # Tests of later stages are #[ignore]d and fail on purpose until their stage is done.
+  # This job reports how many pass; it does not block merging.
+  pending:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run pending reference tests
+        shell: bash
+        run: |
+          set +e
+          cargo test --workspace --no-fail-fast -- --ignored 2>&1 | tee pending.log
+          passed=$(grep -E '^test result' pending.log | awk '{s+=$4} END {print s+0}')
+          failed=$(grep -E '^test result' pending.log | awk '{s+=$6} END {print s+0}')
+          echo "### Pending reference tests: $passed passed, $failed still failing" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+  size:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p agis-cli
+      - name: Check binary size
+        shell: bash
+        run: |
+          size=$(stat -c %s target/release/agis)
+          echo "### agis binary: $size bytes (limit $MAX_BINARY_BYTES)" >> "$GITHUB_STEP_SUMMARY"
+          test "$size" -le "$MAX_BINARY_BYTES" || { echo "binary is $size bytes, over $MAX_BINARY_BYTES"; exit 1; }
+
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses bans sources

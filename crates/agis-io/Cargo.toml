@@ -1,0 +1,21 @@
+[package]
+name = "agis-io"
+description = "A-GIS readers and writers: GeoJSON, CSV/WKT, Shapefile; reprojection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+agis-core.workspace = true
+geojson.workspace = true
+shapefile.workspace = true
+csv.workspace = true
+wkt.workspace = true
+proj4rs.workspace = true
+crs-definitions.workspace = true
+
+[lints]
+workspace = true
