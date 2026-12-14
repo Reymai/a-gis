@@ -8,13 +8,17 @@ Apache-2.0, BSD, Zlib, Unicode, CC0. `deny.toml` keeps it that way in CI.
 | Geometry types | `geo-types` | 0.7.21 | MIT OR Apache-2.0 | 2026-11 | 1.75 | |
 | Geometry ops | `geo` | 0.34.0 | MIT OR Apache-2.0 | 2026-11 | **1.90** | Buffers and booleans via `i_overlay` 9.3; sets the workspace MSRV |
 | Spatial index | `rstar` | 0.14.0 | MIT OR Apache-2.0 | 2026-11 | 1.90 | |
-| Projections | `proj4rs` | 0.3.1 | MIT OR Apache-2.0 | 2026-11 | — | Features `geo-types`, `crs-definitions`. Geographic coordinates in **radians**. EPSG codes are `u16` |
-| EPSG database | `crs-definitions` | 0.6.0 | CC0-1.0 | 2026-09 | — | proj4 strings from epsg.io |
+| Projections | `proj4rs` | 0.3.1 | MIT OR Apache-2.0 | 2026-11 | — | Feature `geo-types` (its `crs-definitions` feature only in the stage 0 probe). Geographic coordinates in **radians**. EPSG codes are `u16` |
+| EPSG database | `crs-definitions` | 0.6.0 | CC0-1.0 | 2026-09 | — | proj4 strings from epsg.io. Linked without its WKT strings (4 MB); `agis-io/build.rs` keeps the names and a deflated copy of the WKT (0.2 MB) |
 | Projections (option) | `proj` | 0.32.0 | MIT OR Apache-2.0 | 2026-11 | 1.88 | Wraps C PROJ (MIT) |
 | GeoJSON | `geojson` | 1.0.0 | MIT OR Apache-2.0 | 2026-03 | — | First 1.0 |
 | Shapefile | `shapefile` | 0.9.0 | MIT | 2026-07 | — | Does not read `.prj`: parse it ourselves |
 | CSV | `csv` | 1.4.0 | Unlicense OR MIT | 2025-10 | 1.73 | |
 | WKT | `wkt` | 0.15.0 | MIT OR Apache-2.0 | 2026-11 | — | |
+| dBase text encodings | `dbase` (feature `encoding_rs`) | 0.8.0 | MIT | — | — | Added in stage 1: decodes `.dbf` files in legacy code pages (Latvian files often use windows-1257) |
+| Zip | `zip` (only `deflate-flate2-zlib-rs`) | 9.9.0 | MIT | 2026-11 | 1.89 | Added in stage 1 for zipped Shapefiles, read in memory |
+| Deflate | `flate2` (`zlib-rs` backend) | 1.1 | MIT OR Apache-2.0 | — | — | Already in the tree through `zip`; also inflates the CRS WKT table |
+| Temporary files | `tempfile` | 3.27.0 | MIT OR Apache-2.0 | 2026-03 | 1.63 | dev only |
 | GeoPackage etc. (stage 4) | `geozero` | 0.15.1 | MIT OR Apache-2.0 | 2025-12 | 1.85 | |
 | FlatGeobuf (stage 4) | `flatgeobuf` | 7.1.1 | BSD-2-Clause AND (MIT OR Apache-2.0) | 2026-12 | 1.88 | |
 | GeoParquet (stage 4) | `geoarrow` / `geoparquet` | 0.10.0 | MIT OR Apache-2.0 | 2026-11 | 1.95 | Pulls Arrow and Parquet: measure binary size first |

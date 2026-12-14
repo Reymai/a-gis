@@ -16,7 +16,7 @@ rstar.workspace = true
 [dev-dependencies]
 agis-io.workspace = true
 geojson.workspace = true
-proj4rs.workspace = true
+proj4rs = { workspace = true, features = ["crs-definitions"] }
 crs-definitions.workspace = true
 serde_json.workspace = true
 
