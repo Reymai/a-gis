@@ -1,0 +1,282 @@
+//! Round trips between GeoJSON, CSV and Shapefile, determinism, and the size of the answers
+//! `open` and `inspect` give the agent.
+
+use agis_core::geo_types::{Geometry, LineString, Point};
+use agis_core::{Crs, Feature, Layer, geom};
+use agis_io::{ExportOptions, Format, OpenOptions};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+
+fn path(rel: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata")
+        .join(rel)
+}
+
+fn max_diff(a: &Layer, b: &Layer) -> f64 {
+    assert_eq!(a.features.len(), b.features.len());
+    let mut max: f64 = 0.0;
+    for (fa, fb) in a.features.iter().zip(&b.features) {
+        let (mut ca, mut cb) = (vec![], vec![]);
+        geom::for_each_coord(fa.geometry.as_ref().unwrap(), &mut |c| ca.push(c));
+        geom::for_each_coord(fb.geometry.as_ref().unwrap(), &mut |c| cb.push(c));
+        assert_eq!(ca.len(), cb.len());
+        // Rings may come back reversed (RFC 7946 in GeoJSON, clockwise in Shapefiles).
+        let d = |cb: &[agis_core::geo_types::Coord]| {
+            ca.iter()
+                .zip(cb)
+                .map(|(p, q)| (p.x - q.x).abs().max((p.y - q.y).abs()))
+                .fold(0.0, f64::max)
+        };
+        let fwd = d(&cb);
+        cb.reverse();
+        max = max.max(fwd.min(d(&cb)));
+    }
+    max
+}
+
+#[test]
+fn shapefile_round_trips_through_every_format() {
+    let src = agis_io::open(&path("riga/apkaimes_lks92.shp")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a.shp", "a.geojson", "a.csv"] {
+        let out = dir.path().join(name);
+        let done = agis_io::export_with(&src, &out, &ExportOptions::default()).unwrap();
+        // A WKT column has no CRS: say it when opening again.
+        let opts = OpenOptions {
+            crs: Some(Crs::LKS92),
+            ..Default::default()
+        };
+        let back = agis_io::open_with(&out, &opts).unwrap().layer;
+        assert_eq!(back.crs, Some(Crs::LKS92), "{name}");
+        for (a, b) in back.features.iter().zip(&src.features) {
+            assert_eq!(a.properties, b.properties, "{name}");
+        }
+        let d = max_diff(&back, &src);
+        // Shapefiles keep full precision; text formats round to 0.1 mm.
+        assert!(d <= 5e-5, "{name}: off by {d}");
+        if name.ends_with(".shp") {
+            assert_eq!(done.files.len(), 5, "{:?}", done.files);
+            assert_eq!(d, 0.0);
+        }
+    }
+}
+
+#[test]
+fn csv_points_to_geojson_and_shapefile() {
+    let src = agis_io::open(&path("riga/addresses_synthetic.csv")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["p.geojson", "p.shp", "p.csv"] {
+        let out = dir.path().join(name);
+        agis_io::export(&src, &out, None).unwrap();
+        let back = agis_io::open(&out).unwrap();
+        assert_eq!(back.crs, Some(Crs::WGS84), "{name}");
+        assert_eq!(back.features[0].properties, src.features[0].properties);
+        assert!(max_diff(&back, &src) < 1e-9, "{name}");
+    }
+    // Points in CSV come back as lon/lat columns.
+    let text = std::fs::read_to_string(dir.path().join("p.csv")).unwrap();
+    assert!(
+        text.starts_with("id,lon,lat\n1,24.221751,57.012168\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn export_reprojects_and_records_the_crs() {
+    let src = agis_io::open(&path("riga/addresses_synthetic.csv")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("lks.geojson");
+    let done = agis_io::export_with(
+        &src,
+        &out,
+        &ExportOptions {
+            crs: Some(Crs::LKS92),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(done.crs, Some(3059));
+    assert_eq!(done.features, 3000);
+    assert_eq!(done.bytes, std::fs::metadata(&out).unwrap().len());
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(text.contains("urn:ogc:def:crs:EPSG::3059"));
+    let back = agis_io::open(&out).unwrap();
+    assert_eq!(back.crs, Some(Crs::LKS92));
+    let [x0, y0, x1, y1] = back.bbox().unwrap();
+    assert!(x0 > 490_000.0 && x1 < 530_000.0 && y0 > 290_000.0 && y1 < 330_000.0);
+}
+
+#[test]
+fn output_is_deterministic() {
+    let src = agis_io::open(&path("riga/apkaimes_lks92.shp")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for ext in ["geojson", "csv", "shp"] {
+        let a = dir.path().join(format!("a.{ext}"));
+        let b = dir.path().join(format!("b.{ext}"));
+        let opts = ExportOptions {
+            crs: Some(Crs::WGS84),
+            ..Default::default()
+        };
+        agis_io::export_with(&src, &a, &opts).unwrap();
+        agis_io::export_with(&src, &b, &opts).unwrap();
+        assert_eq!(
+            std::fs::read(&a).unwrap(),
+            std::fs::read(&b).unwrap(),
+            "{ext}"
+        );
+    }
+}
+
+#[test]
+fn shapefile_export_explains_what_it_cannot_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = |g: Option<Geometry<f64>>| Feature {
+        geometry: g,
+        properties: json!({"a_very_long_field_name": "x"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    };
+    let mixed = Layer {
+        id: "mixed".into(),
+        crs: Some(Crs::WGS84),
+        features: vec![
+            f(Some(Geometry::Point(Point::new(24.0, 57.0)))),
+            f(Some(Geometry::LineString(LineString::from(vec![
+                (24.0, 57.0),
+                (24.1, 57.1),
+            ])))),
+        ],
+    };
+    let err = agis_io::export(&mixed, &dir.path().join("m.shp"), None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("one kind of geometry") && err.contains("GeoJSON"),
+        "{err}"
+    );
+
+    let mut points = mixed.clone();
+    points.features.truncate(1);
+    let done = agis_io::export_with(
+        &points,
+        &dir.path().join("p.shp"),
+        &ExportOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        done.warnings[0].contains("a_very_lon"),
+        "{:?}",
+        done.warnings
+    );
+    let back = agis_io::open(&dir.path().join("p.shp")).unwrap();
+    assert_eq!(back.features[0].properties["a_very_lon"], "x");
+
+    points.features.push(f(None));
+    let err = agis_io::export(&points, &dir.path().join("n.shp"), None)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("no geometry"), "{err}");
+}
+
+#[test]
+fn unsupported_formats_name_the_supported_ones() {
+    let err = agis_io::open(&path("README.md")).unwrap_err().to_string();
+    assert!(err.contains("`md`") && err.contains("GeoJSON"), "{err}");
+    let err = Format::from_name("gpkg").unwrap_err().to_string();
+    assert!(err.contains("GeoPackage") && err.contains("later"), "{err}");
+    let err = agis_io::open(&path("riga/no_such_file.geojson"))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("no such file"), "{err}");
+}
+
+#[test]
+fn open_warns_when_the_crs_is_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("lks.csv");
+    std::fs::write(&csv, "name,x,y\na,506000,312000\n").unwrap();
+    let o = agis_io::open_with(&csv, &OpenOptions::default()).unwrap();
+    assert_eq!(o.layer.crs, None);
+    assert!(o.warnings[0].contains("\"crs\": 3059"), "{:?}", o.warnings);
+    let s = agis_io::summary(&o.layer);
+    assert!(s["warnings"][0].as_str().unwrap().contains("no CRS"), "{s}");
+    let err = agis_io::reproject(&o.layer, Crs::WGS84)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("has no CRS; pass `crs`"), "{err}");
+}
+
+#[test]
+fn summary_and_inspect_stay_small() {
+    for (file, features) in [
+        ("riga/addresses_synthetic.csv", 3000),
+        ("riga/apkaimes_lks92.zip", 58),
+        ("stress/ne10m_countries_nordic_baltic.geojson", 9),
+    ] {
+        let layer = agis_io::open(&path(file)).unwrap();
+        let s = agis_io::summary(&layer);
+        assert_eq!(s["features"], features, "{file}");
+        let i = agis_io::inspect(&layer);
+        let size = i.to_string().len();
+        // About 2 000 tokens.
+        assert!(size < 8_000, "{file}: inspect answer is {size} bytes");
+        assert_eq!(i["samples"].as_array().unwrap().len(), 5.min(features));
+    }
+    let apk = agis_io::open(&path("riga/apkaimes_lks92.shp")).unwrap();
+    let s = agis_io::summary(&apk);
+    assert_eq!(s["crs"]["epsg"], 3059);
+    assert_eq!(s["crs"]["name"], "LKS92 / Latvia TM");
+    assert_eq!(s["geometry_types"]["Polygon"], 58);
+    assert_eq!(
+        s["fields"],
+        json!([{"name": "gid", "type": "integer"}, {"name": "apkaime", "type": "string"}])
+    );
+}
+
+#[test]
+fn inspect_warns_about_datum_shifts() {
+    let mut layer = agis_io::open(&path("riga/depots_synthetic.csv")).unwrap();
+    layer = agis_io::reproject(&layer, Crs::epsg(31467)).unwrap();
+    let i = agis_io::inspect(&layer);
+    let w = i["warnings"][0].as_str().unwrap();
+    assert!(w.contains("seven-parameter"), "{w}");
+    assert_eq!(i["crs"]["warning"], w);
+    // export reports it too.
+    let dir = tempfile::tempdir().unwrap();
+    let done = agis_io::export_with(
+        &layer,
+        &dir.path().join("d.geojson"),
+        &ExportOptions {
+            crs: Some(Crs::WGS84),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        done.warnings[0].contains("EPSG:31467"),
+        "{:?}",
+        done.warnings
+    );
+}
+
+#[test]
+fn unknown_crs_in_a_file_is_a_warning_not_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let gj = dir.path().join("g.geojson");
+    std::fs::write(
+        &gj,
+        r#"{"type": "FeatureCollection", "crs": {"type": "name", "properties": {"name": "EPSG:900913"}},
+            "features": [{"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [2700000, 7700000]}}]}"#,
+    )
+    .unwrap();
+    let o = agis_io::open_with(&gj, &OpenOptions::default()).unwrap();
+    assert_eq!(o.layer.crs, None);
+    assert!(o.warnings[0].contains("EPSG:900913"), "{:?}", o.warnings);
+    let given = OpenOptions {
+        crs: Some(Crs::epsg(900_913)),
+        ..Default::default()
+    };
+    assert!(agis_io::open_with(&gj, &given).is_err());
+}

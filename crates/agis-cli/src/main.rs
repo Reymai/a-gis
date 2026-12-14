@@ -1,6 +1,15 @@
 //! `agis`: the command line. Same commands as the MCP server.
+//!
+//! Every command prints one JSON document on stdout. Errors go to stderr with exit code 1;
+//! commands of later stages exit with code 2. The CLI keeps no state between runs, so a
+//! "layer" here is a file path.
 
-use clap::{Parser, Subcommand};
+use agis_core::Crs;
+use agis_io::{CsvColumns, ExportOptions, Format, OpenOptions, WritePolicy};
+use clap::{Args, Parser, Subcommand};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::process::ExitCode;
 
 #[derive(Parser)]
 #[command(name = "agis", version, about = "Headless GIS engine for AI agents")]
@@ -9,12 +18,43 @@ struct Cli {
     command: Command,
 }
 
+/// How to read the input file.
+#[derive(Args)]
+struct Input {
+    /// GeoJSON, CSV, Shapefile, or a zipped Shapefile (`data.zip` or `data.zip/name.shp`)
+    path: PathBuf,
+    /// EPSG code of the data, when the file does not say it or says it wrong
+    #[arg(long = "source-crs", alias = "s-crs", value_name = "EPSG")]
+    source_crs: Option<u32>,
+    /// CSV: column with x or longitude
+    #[arg(long, value_name = "COLUMN", requires = "y")]
+    x: Option<String>,
+    /// CSV: column with y or latitude
+    #[arg(long, value_name = "COLUMN", requires = "x")]
+    y: Option<String>,
+    /// CSV: column with WKT geometry
+    #[arg(long, value_name = "COLUMN", conflicts_with = "x")]
+    wkt: Option<String>,
+    /// Shapefile: text encoding of the .dbf when there is no .cpg, e.g. windows-1257
+    #[arg(long)]
+    encoding: Option<String>,
+    /// Layer id (default: the file name without extension)
+    #[arg(long)]
+    id: Option<String>,
+}
+
 #[derive(Subcommand)]
 enum Command {
-    /// Load a file into the session as a layer
-    Open { path: String },
+    /// Load a file as a layer: id, feature count, geometry types, CRS, bounds, fields
+    Open {
+        #[command(flatten)]
+        input: Input,
+    },
     /// Schema, sample features and field statistics of a layer
-    Inspect { layer: String },
+    Inspect {
+        #[command(flatten)]
+        input: Input,
+    },
     /// Run a pipeline of operations
     Run { pipeline: String },
     /// Draw a map to PNG and SVG
@@ -25,24 +65,118 @@ enum Command {
     },
     /// Save a layer in a format and CRS
     Export {
-        layer: String,
+        #[command(flatten)]
+        input: Input,
+        /// Output file; with .shp, the .shx, .dbf, .prj and .cpg are written next to it
         #[arg(short, long)]
-        format: String,
+        output: PathBuf,
+        /// geojson, csv or shp (default: from the output extension)
+        #[arg(short, long)]
+        format: Option<String>,
+        /// EPSG code to reproject into
+        #[arg(long, value_name = "EPSG")]
+        crs: Option<u32>,
+        /// Decimals of coordinates in GeoJSON and CSV (default: 9 for degrees, 4 for metres)
+        #[arg(long)]
+        precision: Option<u32>,
+        /// Replace existing files
+        #[arg(long)]
+        overwrite: bool,
     },
     /// List operations and their parameters
     Ops,
 }
 
-fn main() {
-    match Cli::parse().command {
-        Command::Ops => {
-            for op in agis_ops::OPS {
-                println!("{op}");
-            }
+fn open(input: &Input) -> agis_core::Result<agis_io::Opened> {
+    let opts = OpenOptions {
+        crs: input.source_crs.map(Crs::epsg),
+        layer_id: input.id.clone(),
+        csv: CsvColumns {
+            x: input.x.clone(),
+            y: input.y.clone(),
+            wkt: input.wkt.clone(),
+        },
+        encoding: input.encoding.clone(),
+        ..Default::default()
+    };
+    agis_io::open_with(&input.path, &opts)
+}
+
+/// Puts the warnings of reading the file first in the answer's `warnings`.
+fn with_warnings(mut answer: Value, first: Vec<String>) -> Value {
+    if first.is_empty() {
+        return answer;
+    }
+    let obj = answer.as_object_mut().expect("answers are objects");
+    let mut all: Vec<Value> = first.into_iter().map(Value::from).collect();
+    if let Some(Value::Array(rest)) = obj.remove("warnings") {
+        all.extend(rest);
+    }
+    obj.insert("warnings".into(), Value::Array(all));
+    answer
+}
+
+fn run(command: Command) -> Result<Value, String> {
+    let e = |e: agis_core::Error| e.to_string();
+    match command {
+        Command::Ops => Ok(Value::from(agis_ops::OPS.to_vec())),
+        Command::Open { input } => {
+            let o = open(&input).map_err(e)?;
+            let mut answer = agis_io::summary(&o.layer);
+            answer["format"] = Value::from(o.format.name());
+            Ok(with_warnings(answer, o.warnings))
         }
-        _ => {
-            eprintln!("not implemented yet (stage 0)");
-            std::process::exit(2);
+        Command::Inspect { input } => {
+            let o = open(&input).map_err(e)?;
+            Ok(with_warnings(agis_io::inspect(&o.layer), o.warnings))
+        }
+        Command::Export {
+            input,
+            output,
+            format,
+            crs,
+            precision,
+            overwrite,
+        } => {
+            let o = open(&input).map_err(e)?;
+            let opts = ExportOptions {
+                format: format
+                    .as_deref()
+                    .map(Format::from_name)
+                    .transpose()
+                    .map_err(e)?,
+                crs: crs.map(Crs::epsg),
+                precision,
+                policy: WritePolicy {
+                    overwrite,
+                    allowed_dir: None,
+                },
+            };
+            let done = agis_io::export_with(&o.layer, &output, &opts).map_err(e)?;
+            Ok(with_warnings(
+                serde_json::to_value(done).expect("serialisable"),
+                o.warnings,
+            ))
+        }
+        Command::Run { .. } => Err("not implemented yet: `run` comes in stage 2".into()),
+        Command::Render { .. } => Err("not implemented yet: `render` comes in stage 3".into()),
+    }
+}
+
+fn main() -> ExitCode {
+    let command = Cli::parse().command;
+    let later = matches!(command, Command::Run { .. } | Command::Render { .. });
+    match run(command) {
+        Ok(answer) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&answer).expect("serialisable")
+            );
+            ExitCode::SUCCESS
+        }
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            ExitCode::from(if later { 2 } else { 1 })
         }
     }
 }
