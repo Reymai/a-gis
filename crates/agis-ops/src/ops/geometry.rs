@@ -12,7 +12,6 @@ use agis_core::{Crs, Feature, Layer, Result, geom};
 use geo::algorithm::buffer::{BufferStyle, LineCap, LineJoin};
 use geo::{Buffer, Centroid, ConvexHull, Distance, Geodesic, GeodesicArea, InteriorPoint};
 use serde::Deserialize;
-use serde_json::Value;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -375,11 +374,7 @@ fn measure(
         .zip(values)
         .map(|(feat, v)| {
             let mut properties = feat.properties.clone();
-            properties.insert(
-                field.clone(),
-                v.and_then(serde_json::Number::from_f64)
-                    .map_or(Value::Null, Value::Number),
-            );
+            properties.insert(field.clone(), crate::util::measure_value(v));
             Feature {
                 geometry: feat.geometry.clone(),
                 properties,

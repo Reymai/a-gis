@@ -212,11 +212,8 @@ const MAX_K: usize = 100;
 
 /// Adds a numeric field, replacing (with a warning) a field of the same name.
 fn set_number(f: &mut Feature, name: &str, v: Option<f64>) {
-    f.properties.insert(
-        name.to_string(),
-        v.and_then(serde_json::Number::from_f64)
-            .map_or(Value::Null, Value::Number),
-    );
+    f.properties
+        .insert(name.to_string(), crate::util::measure_value(v));
 }
 
 fn warn_replaced(layer: &Layer, names: &[&str], ctx: &mut Ctx) {

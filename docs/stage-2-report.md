@@ -81,7 +81,9 @@ with 1 000 polygons takes at most 5 seconds. Both hold:
 - **Determinism**: a pipeline using every kind of geometry work writes 11 GeoJSON files (rounded
   to 0.1 mm as in stage 1). Two runs must give the same bytes, and the bytes must match
   `testdata/determinism.json`, which the CI test job checks on Linux, macOS and Windows. Debug
-  and release builds give the same bytes here.
+  and release builds give the same bytes here. Measured lengths, distances and areas are rounded
+  to 4 decimals (0.1 mm, 0.0001 m²): unrounded, `hypot` gave different last bits on the CI
+  runner's glibc than on the development machine.
 
 ## Not done / open
 

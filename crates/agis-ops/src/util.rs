@@ -294,3 +294,14 @@ pub(crate) fn check_number(name: &str, v: f64, min: f64, max: f64) -> Result<f64
     }
     Ok(v)
 }
+
+/// A measured length, distance or area as a JSON number, rounded to 4
+/// decimals (0.1 mm, like coordinates on write). The rounding also hides
+/// last-bit differences between the maths libraries of different systems
+/// (`hypot`, trigonometry), so the same input gives the same output
+/// everywhere.
+pub(crate) fn measure_value(v: Option<f64>) -> Value {
+    v.map(|x| (x * 1e4).round() / 1e4)
+        .and_then(serde_json::Number::from_f64)
+        .map_or(Value::Null, Value::Number)
+}
