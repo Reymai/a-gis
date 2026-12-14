@@ -61,8 +61,12 @@ fn inspect_prints_samples_and_stats() {
     let i = json(&["inspect", &path("riga/supermarkets_osm.csv")]);
     assert_eq!(i["features"], 163);
     assert_eq!(i["samples"].as_array().unwrap().len(), 5);
-    let brand = &i["field_stats"][2];
-    assert_eq!(brand["name"], "brand");
+    let brand = i["field_stats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "brand")
+        .expect("stats for the brand column");
     assert!(!brand["top"].as_array().unwrap().is_empty());
     // The CRS of a WKT column is assumed, and the answer says so.
     assert!(i["warnings"][0].as_str().unwrap().contains("EPSG:4326"));

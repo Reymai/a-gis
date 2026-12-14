@@ -16,10 +16,11 @@ Inputs for the five MVP scenarios and the reference results the engine must matc
 | `stress/ne10m_places_baltic.geojson` | 33 populated places around the Baltic | Natural Earth 10m populated places | Public domain |
 
 The raw downloads are large (about 350 MB) and are not committed. `tools/make_testdata.py RAW_DIR`
-builds every file in `riga/` except the river from them and from `source/`. It is deterministic:
-fixed seed, sorted inputs, fixed .dbf date and zip timestamps, so a re-run on the same downloads
-gives the same bytes. (On another CPU the reprojected Shapefile can differ in the last bit of a few
-coordinates; the committed one is from stage 0.)
+builds every file in `riga/` except the river and the neighbourhood Shapefile from them and from
+`source/`. It is deterministic: fixed seed and sorted inputs, so a re-run on the same downloads
+gives the same bytes. The Shapefile and its zip are rebuilt only with `--apkaimes` (fixed .dbf date
+and zip timestamps): on another CPU the reprojection can differ in the last bit of a few
+coordinates, and the committed files are from stage 0.
 
 | File | Scenario | How it is made |
 |---|---|---|
@@ -27,7 +28,7 @@ coordinates; the committed one is from stage 0.)
 | `addresses_vzd.csv` | 1 | Existing addresses (`STATUSS=EKS`, no end date) with coordinates that fall inside the neighbourhoods: 49 107 of them; 3 000 drawn with a fixed seed. Columns `id`, `kods` (the register's address code), `lat`, `lon` (the register's WGS84 coordinates) |
 | `depots_synthetic.csv`, `delivery_zones_synthetic.geojson` | 1 | **Hypothetical**: 3 depot sites and their Voronoi zones clipped to Riga. Where a company puts its depots is a parameter of the scenario, not a fact to extract, so these stay made up |
 | `supermarkets_osm.csv` | 2 | `shop=supermarket` with `brand` Rimi, Maxima or Lidl, nodes and buildings (centroid), inside the neighbourhoods. Columns `id`, `osm_id`, `brand`, `wkt` |
-| `parcels_vzd.geojson` | 3 | Every parcel (`KKParcel`) that touches the 1 km square 506300–507300 E, 311700–312700 N, across the Daugava between Old Riga and Ķīpsala. `parcel_id` is the cadastral designation. VZD publishes in LKS-2020 / Latvia TM (EPSG:10306); PROJ maps it to LKS-92 / Latvia TM with no shift, so the coordinates are written unchanged as EPSG:3059 |
+| `parcels_vzd.geojson` | 3 | Every parcel (`KKParcel`) that touches the 1 km square 506300–507300 E, 311700–312700 N, across the Daugava between Old Riga and Ķīpsala. `parcel_id` is the cadastral designation. VZD publishes in LKS-2020 / Latvia TM (EPSG:10306). PROJ has only a null transformation to LKS-92 / Latvia TM, so the coordinates are treated as LKS-92 and written unchanged as EPSG:3059. The two frames (ETRF2014 and ETRF89) actually differ by decimetres, which does not matter for test data. Scenario 3 buffers the Natural Earth 10m Daugava line, which is accurate only to hundreds of metres, so its result compares the engine with QGIS on the same input; it is not a real list of parcels within 200 m of the river. A parcel code that appears twice in the export stops the script |
 | `apkaimes_population.csv` | 4 | `TOTAL`, both sexes, 2026, for codes LVRIG01–58, named as in the CSP classifier. Three names differ from the 2015 boundaries: ` (Rīga)` is dropped from Centrs, Mežciems and Salas, `Latgales apkaime` (renamed in 2023) is `Maskavas forstate`, and `Vecmīlgrāvis` is spelled `Vecmilgrāvis` as in the boundary file. All 58 join |
 
 ## Attribution
@@ -46,12 +47,23 @@ square kilometre with only the cadastral designation, written as GeoJSON.
 
 Population: © Centrālā statistikas pārvalde (Central Statistical Bureau of Latvia), table RIG010,
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes made here: one value per
-neighbourhood, renamed to match the 2015 boundaries as described above.
+neighbourhood, renamed to match the 2015 boundaries as described above. RIG010 is experimental
+statistics, so CSP may revise the figures.
 
 Supermarkets: © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available
 under the [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/).
 `supermarkets_osm.csv` is a derived database and is licensed under the ODbL, not under the
-repository's MIT licence. The references made from it (`reference/s2_*`) are produced works.
+repository's MIT licence; `supermarkets_osm.csv.license` next to it says so in
+[REUSE](https://reuse.software) form. We treat the references made from it (`reference/s2_*`, buffers
+and the areas outside them) as produced works under the ODbL, which carry the same attribution:
+© OpenStreetMap contributors.
+
+`testdata/` is outside every crate directory and the workspace sets `publish = false`, so none of
+this data goes into a crate package. If the crates are ever published, keep it that way.
+
+The licences above were checked on the data.gov.lv dataset pages on 2026-12-14: `rigas_apkaimes`,
+`varis-atvertie-dati`, `kadastra-informacijas-sistemas-atverti-telpiskie-dati` and `iedzivotaji` are
+all CC BY 4.0.
 
 Natural Earth data is in the public domain.
 
@@ -59,8 +71,9 @@ Natural Earth data is in the public domain.
 
 `tools/make_references.sh` writes `reference/`. Recorded with GDAL 3.8.4, PROJ 9.4.0, GEOS 3.12.1
 and QGIS 3.34.4 (`qgis_process`, headless) on Ubuntu 24.04. The `s1`–`s4` references were
-re-recorded on 2026-12-14 for the real inputs, with the same versions (Ubuntu 24.04 packages in a
-`linux/amd64` container); the other references came out byte for byte the same as before.
+re-recorded on 2026-12-14 for the real inputs, with the same versions: Ubuntu 24.04 packages in a
+`linux/amd64` Docker container, emulated on an Apple silicon Mac. The other references came out
+byte for byte the same as before.
 
 | Reference | Made with | Test |
 |---|---|---|
