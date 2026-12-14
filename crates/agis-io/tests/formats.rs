@@ -64,7 +64,7 @@ fn shapefile_round_trips_through_every_format() {
 
 #[test]
 fn csv_points_to_geojson_and_shapefile() {
-    let src = agis_io::open(&path("riga/addresses_synthetic.csv")).unwrap();
+    let src = agis_io::open(&path("riga/addresses_vzd.csv")).unwrap();
     let dir = tempfile::tempdir().unwrap();
     for name in ["p.geojson", "p.shp", "p.csv"] {
         let out = dir.path().join(name);
@@ -77,14 +77,14 @@ fn csv_points_to_geojson_and_shapefile() {
     // Points in CSV come back as lon/lat columns.
     let text = std::fs::read_to_string(dir.path().join("p.csv")).unwrap();
     assert!(
-        text.starts_with("id,lon,lat\n1,24.221751,57.012168\n"),
+        text.starts_with("id,kods,lon,lat\n1,101108562,24.134393,56.955453\n"),
         "{text}"
     );
 }
 
 #[test]
 fn export_reprojects_and_records_the_crs() {
-    let src = agis_io::open(&path("riga/addresses_synthetic.csv")).unwrap();
+    let src = agis_io::open(&path("riga/addresses_vzd.csv")).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("lks.geojson");
     let done = agis_io::export_with(
@@ -211,7 +211,7 @@ fn open_warns_when_the_crs_is_unknown() {
 #[test]
 fn summary_and_inspect_stay_small() {
     for (file, features) in [
-        ("riga/addresses_synthetic.csv", 3000),
+        ("riga/addresses_vzd.csv", 3000),
         ("riga/apkaimes_lks92.zip", 58),
         ("stress/ne10m_countries_nordic_baltic.geojson", 9),
     ] {
