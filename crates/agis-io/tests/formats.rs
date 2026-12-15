@@ -377,3 +377,81 @@ fn huge_precision_is_capped() {
     assert!(!text.contains("NaN"), "{text}");
     serde_json::from_str::<serde_json::Value>(&text).unwrap();
 }
+
+#[test]
+fn a_crs_that_does_not_fit_the_coordinates_is_refused() {
+    // Metres in LKS-92 opened as degrees: an error, not a mismatch warning.
+    let shp = path("riga/apkaimes_lks92.shp");
+    let as_degrees = OpenOptions {
+        crs: Some(Crs::WGS84),
+        ..Default::default()
+    };
+    let e = agis_io::open_with(&shp, &as_degrees)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("are not degrees"), "{e}");
+
+    // Degrees in a CSV opened as LKS-92.
+    let csv = path("riga/addresses_vzd.csv");
+    let as_lks = OpenOptions {
+        crs: Some(Crs::LKS92),
+        ..Default::default()
+    };
+    let e = agis_io::open_with(&csv, &as_lks).unwrap_err().to_string();
+    assert!(e.contains("pass 4326"), "{e}");
+
+    // A file that declares the wrong CRS keeps its data but loses the CRS, with a warning.
+    let dir = tempfile::tempdir().unwrap();
+    let gj = dir.path().join("g.geojson");
+    std::fs::write(
+        &gj,
+        r#"{"type": "FeatureCollection", "crs": {"type": "name", "properties": {"name": "EPSG:3059"}},
+            "features": [{"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [24.1, 56.95]}}]}"#,
+    )
+    .unwrap();
+    let o = agis_io::open_with(&gj, &OpenOptions::default()).unwrap();
+    assert_eq!(o.layer.crs, None);
+    assert_eq!(o.layer.features.len(), 1);
+    assert!(
+        o.warnings.iter().any(|w| w.contains("the file says")),
+        "{:?}",
+        o.warnings
+    );
+}
+
+#[test]
+fn one_placeholder_row_does_not_condemn_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("p.csv");
+    std::fs::write(&csv, "x,y\n506000,312000\n507000,313000\n0,0\n").unwrap();
+    let opts = OpenOptions {
+        crs: Some(Crs::LKS92),
+        ..Default::default()
+    };
+    let o = agis_io::open_with(&csv, &opts).unwrap();
+    assert_eq!(o.layer.crs, Some(Crs::LKS92));
+    assert!(
+        o.warnings.iter().any(|w| w.contains("1 of 3 features")),
+        "{:?}",
+        o.warnings
+    );
+
+    // The same in a file that declares its CRS: the CRS is kept.
+    let gj = dir.path().join("g.geojson");
+    std::fs::write(
+        &gj,
+        r#"{"type": "FeatureCollection", "crs": {"type": "name", "properties": {"name": "EPSG:3059"}},
+            "features": [
+              {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [506000, 312000]}},
+              {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [507000, 313000]}},
+              {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [0, 0]}}]}"#,
+    )
+    .unwrap();
+    let o = agis_io::open_with(&gj, &OpenOptions::default()).unwrap();
+    assert_eq!(o.layer.crs, Some(Crs::LKS92));
+    assert!(
+        o.warnings.iter().any(|w| w.contains("features 2")),
+        "{:?}",
+        o.warnings
+    );
+}

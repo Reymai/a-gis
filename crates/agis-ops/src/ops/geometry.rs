@@ -169,6 +169,10 @@ pub(crate) fn simplify(p: SimplifyParams, ctx: &mut Ctx) -> Result<Layer> {
             layer.id
         ));
     }
+    if let Some(w) = crate::util::mercator_units_warning(layer.crs, layer.bbox(), "tolerance", tol)?
+    {
+        ctx.warn(w);
+    }
     let simplified = par::map(&layer.features, |_, f| {
         f.geometry.as_ref().map(|g| {
             if p.preserve_topology {
@@ -276,6 +280,16 @@ enum Metric {
     Planar(String),
     /// On the WGS84 ellipsoid, in metres, for coordinates in degrees.
     Geodesic,
+    /// A Mercator projection, whose planar measures are inflated by 1/cos(latitude): the
+    /// geometries are taken to WGS84 degrees and measured on the ellipsoid.
+    Mercator,
+}
+
+impl Metric {
+    /// Measured on the ellipsoid rather than in the plane of the CRS.
+    fn on_ellipsoid(&self) -> bool {
+        matches!(self, Metric::Geodesic | Metric::Mercator)
+    }
 }
 
 fn metric(layer: &Layer) -> Result<Metric> {
@@ -283,6 +297,8 @@ fn metric(layer: &Layer) -> Result<Metric> {
     let info = agis_io::crs::info(crs)?;
     Ok(if info.geographic {
         Metric::Geodesic
+    } else if agis_io::crs::is_mercator(crs)? {
+        Metric::Mercator
     } else {
         Metric::Planar(info.units)
     })
@@ -291,8 +307,8 @@ fn metric(layer: &Layer) -> Result<Metric> {
 fn ring_length(l: &LineString<f64>, m: &Metric) -> f64 {
     l.0.windows(2)
         .map(|w| match m {
-            Metric::Planar(_) => (w[1].x - w[0].x).hypot(w[1].y - w[0].y),
-            Metric::Geodesic => Geodesic.distance(Point(w[0]), Point(w[1])),
+            _ if m.on_ellipsoid() => Geodesic.distance(Point(w[0]), Point(w[1])),
+            _ => (w[1].x - w[0].x).hypot(w[1].y - w[0].y),
         })
         .sum()
 }
@@ -318,14 +334,20 @@ fn length_of(g: &Geometry<f64>, m: &Metric) -> f64 {
     }
 }
 
+/// Half the area of the WGS84 ellipsoid, in m².
+const HALF_EARTH_M2: f64 = 2.55e14;
+
 fn area_of(g: &Geometry<f64>, m: &Metric) -> f64 {
     use geo::Area;
+    use geo::orient::{Direction, Orient};
     match g {
         Geometry::GeometryCollection(c) => c.0.iter().map(|g| area_of(g, m)).sum(),
-        g => match (as_multi_polygon(g), m) {
-            (Some(mp), Metric::Planar(_)) => mp.unsigned_area(),
-            (Some(mp), Metric::Geodesic) => mp.geodesic_area_unsigned(),
-            (None, _) => 0.0,
+        g => match as_multi_polygon(g) {
+            // The geodesic area assumes counter-clockwise exteriors and clockwise holes: a
+            // clockwise exterior (as in Shapefiles) would be measured as the rest of the Earth.
+            Some(mp) if m.on_ellipsoid() => mp.orient(Direction::Default).geodesic_area_unsigned(),
+            Some(mp) => mp.unsigned_area(),
+            None => 0.0,
         },
     }
 }
@@ -341,7 +363,7 @@ fn measure(
     let suffix = if what == "area" { "2" } else { "" };
     let field = match (&p.field, &m) {
         (Some(f), _) => f.clone(),
-        (None, Metric::Geodesic) => format!("{what}_m{suffix}"),
+        (None, Metric::Geodesic | Metric::Mercator) => format!("{what}_m{suffix}"),
         (None, Metric::Planar(u)) if u == "metre" => format!("{what}_m{suffix}"),
         (None, Metric::Planar(u)) => {
             ctx.warn(format!(
@@ -358,6 +380,23 @@ fn measure(
             layer.id
         ));
     }
+    // In Mercator the planar figures are inflated (×3.4 for areas at Riga), so the geometries
+    // are measured in WGS84 degrees on the ellipsoid; the output keeps the input geometries.
+    let in_degrees;
+    let measured = if matches!(m, Metric::Mercator) {
+        ctx.warn(format!(
+            "`{}` is in {}, a Mercator projection whose metres are stretched by \
+             1/cos(latitude) (×1.8 for lengths, ×3.4 for areas at Riga): the {what} is computed \
+             on the WGS84 ellipsoid instead, in metres (edges as geodesics: a straight Mercator \
+             edge is a rhumb line, which differs only for edges hundreds of km long)",
+            layer.id,
+            crate::util::crs_of(layer)?
+        ));
+        in_degrees = agis_io::reproject(layer, agis_core::Crs::WGS84)?;
+        &in_degrees
+    } else {
+        layer
+    };
     if layer
         .features
         .iter()
@@ -365,9 +404,31 @@ fn measure(
     {
         ctx.warn(format!("field `{field}` of `{}` is replaced", layer.id));
     }
-    let values = par::map(&layer.features, |_, feat| {
+    let values = par::map(&measured.features, |_, feat| {
         feat.geometry.as_ref().map(|g| f(g, &m))
     });
+    // No feature can cover more than half the Earth (2.55e14 m²) by accident: such an area
+    // comes from a ring that crosses the antimeridian or is broken, whose orientation in
+    // longitude/latitude means nothing.
+    if what == "area" && m.on_ellipsoid() {
+        let huge: Vec<String> = values
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.is_some_and(|v| v > HALF_EARTH_M2))
+            .map(|(i, _)| i.to_string())
+            .collect();
+        if !huge.is_empty() {
+            ctx.warn(format!(
+                "{} feature(s) of `{}` measure more than half the Earth (features {}{}): their \
+                 rings probably cross the antimeridian (±180°) or are broken, so the area is \
+                 wrong; split them at 180° or fix their rings",
+                huge.len(),
+                layer.id,
+                huge.iter().take(5).cloned().collect::<Vec<_>>().join(", "),
+                if huge.len() > 5 { ", …" } else { "" }
+            ));
+        }
+    }
     let features = layer
         .features
         .iter()

@@ -96,6 +96,13 @@ pub(crate) fn points_from_table(p: PointsParams, ctx: &mut Ctx) -> Result<Layer>
         Some(c) => {
             let crs = Crs::epsg(c);
             agis_io::crs::info(crs)?;
+            let boxes: Vec<_> = geoms
+                .iter()
+                .map(|g| g.as_ref().and_then(|g| geom::bbox([g])))
+                .collect();
+            for w in agis_io::crs::check_features(crs, &boxes, "row", 1)? {
+                ctx.warn(w);
+            }
             Some(crs)
         }
         None if bbox.is_none() => None,
@@ -242,6 +249,9 @@ pub(crate) fn grid(p: GridParams, ctx: &mut Ctx) -> Result<Layer> {
                 invalid("give `crs` with an `extent` box, for example \"crs\": 3059")
             })?;
             agis_io::crs::info(Crs::epsg(crs))?;
+            if let Some(w) = agis_io::crs::check_coordinates(Crs::epsg(crs), *b)? {
+                ctx.warn(w);
+            }
             (*b, Some(Crs::epsg(crs)), "grid".to_string(), None)
         }
     };
@@ -251,6 +261,9 @@ pub(crate) fn grid(p: GridParams, ctx: &mut Ctx) -> Result<Layer> {
         ctx.warn(format!(
             "the grid is in {c}, so `size` {size} is in degrees"
         ));
+    }
+    if let Some(w) = crate::util::mercator_units_warning(crs, Some(extent), "size", size)? {
+        ctx.warn(w);
     }
     let [x0, y0, x1, y1] = extent;
     let (w, h) = ((x1 - x0).max(0.0), (y1 - y0).max(0.0));
