@@ -280,6 +280,9 @@ pub(crate) fn convex_hull(p: HullParams, ctx: &mut Ctx) -> Result<Layer> {
 pub(crate) struct MeasureParams {
     input: String,
     field: Option<String>,
+    /// Measure on the WGS84 ellipsoid even in a projected CRS (ground rather than grid values).
+    #[serde(default)]
+    geodesic: bool,
 }
 
 /// How lengths and areas are measured in a layer's CRS.
@@ -367,7 +370,12 @@ fn measure(
     f: fn(&Geometry<f64>, &Metric) -> f64,
 ) -> Result<Layer> {
     let layer = ctx.layer(&p.input)?;
-    let m = metric(layer)?;
+    let mut m = metric(layer)?;
+    // Ground values asked for in a projected CRS: measured like Mercator, through WGS84.
+    let ground = p.geodesic && matches!(m, Metric::Planar(_));
+    if ground {
+        m = Metric::Mercator;
+    }
     let suffix = if what == "area" { "2" } else { "" };
     let field = match (&p.field, &m) {
         (Some(f), _) => f.clone(),
@@ -391,7 +399,24 @@ fn measure(
     // In Mercator the planar figures are inflated (×3.4 for areas at Riga), so the geometries
     // are measured in WGS84 degrees on the ellipsoid; the output keeps the input geometries.
     let in_degrees;
-    let measured = if matches!(m, Metric::Mercator) {
+    let crs = crate::util::crs_of(layer)?;
+    let method = if m.on_ellipsoid() {
+        format!("geodesic, on the WGS84 ellipsoid (the geometries in {crs} taken to WGS84)")
+    } else {
+        format!(
+            "planar, in {crs}: grid values, which differ from the ground by the scale of the \
+             projection (in LKS-92 / Latvia TM within about ±0.1 %, −0.08 % for areas at Riga); \
+             pass \"geodesic\": true for ground values"
+        )
+    };
+    ctx.info.insert(
+        "measure".into(),
+        serde_json::json!({ "method": method, "accuracy": crate::util::MEASURE_ACCURACY }),
+    );
+    let measured = if ground {
+        in_degrees = agis_io::reproject(layer, agis_core::Crs::WGS84)?;
+        &in_degrees
+    } else if matches!(m, Metric::Mercator) {
         ctx.warn(format!(
             "`{}` is in {}, a Mercator projection whose metres are stretched by \
              1/cos(latitude) (×1.8 for lengths, ×3.4 for areas at Riga): the {what} is computed \

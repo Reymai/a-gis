@@ -461,6 +461,7 @@ pub(crate) fn write(layer: &Layer) -> Result<(Files, Vec<String>)> {
         ));
     }
 
+    let mut dropped: Vec<usize> = vec![];
     let mut shp = Cursor::new(Vec::new());
     let mut shx = Cursor::new(Vec::new());
     let mut dbf = Cursor::new(Vec::new());
@@ -517,16 +518,30 @@ pub(crate) fn write(layer: &Layer) -> Result<(Files, Vec<String>)> {
                         Geometry::Triangle(t) => MultiPolygon(vec![t.to_polygon()]),
                         _ => unreachable!("family checked"),
                     };
+                    let before = m.0.len();
                     let m = MultiPolygon(
                         m.0.into_iter()
                             .filter(|p: &Polygon<f64>| p.exterior().0.len() >= 3)
                             .collect(),
                     );
+                    if m.0.len() < before {
+                        dropped.push(i);
+                    }
                     w.write_shape_and_record(&shapefile::Polygon::from(m), &record)
                 }
             };
             res.map_err(|e| err(format!("feature {i}: {e}")))?;
         }
+    }
+    if !dropped.is_empty() {
+        let first: Vec<String> = dropped.iter().take(5).map(usize::to_string).collect();
+        warnings.push(format!(
+            "{} feature(s) had polygon parts with fewer than 3 points, which were left out \
+             (features {}{})",
+            dropped.len(),
+            first.join(", "),
+            if dropped.len() > 5 { ", …" } else { "" }
+        ));
     }
     let mut files = vec![
         ("shp", shp.into_inner()),

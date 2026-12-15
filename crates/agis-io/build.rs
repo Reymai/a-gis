@@ -13,6 +13,23 @@ include!("src/crs_extra.rs");
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=src/crs_extra.rs");
+    // The versions of the transformation stack, for the provenance in answers.
+    let lock = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("set by cargo"))
+        .join("../../Cargo.lock");
+    println!("cargo::rerun-if-changed={}", lock.display());
+    let lock = std::fs::read_to_string(&lock).unwrap_or_default();
+    for (name, var) in [
+        ("proj4rs", "AGIS_PROJ4RS_VERSION"),
+        ("crs-definitions", "AGIS_CRS_DEFINITIONS_VERSION"),
+    ] {
+        let version = lock
+            .split("[[package]]")
+            .find(|p| p.contains(&format!("name = \"{name}\"\n")))
+            .and_then(|p| p.split("version = \"").nth(1))
+            .and_then(|v| v.split('"').next())
+            .unwrap_or("unknown");
+        println!("cargo::rustc-env={var}={version}");
+    }
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("set by cargo"));
     let mut names = String::from("pub(crate) static CRS_NAMES: &[(u16, &str)] = &[\n");
     let mut wkt = String::new();

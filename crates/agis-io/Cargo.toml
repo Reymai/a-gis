@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 agis-core.workspace = true
+geo.workspace = true
 geojson.workspace = true
 shapefile.workspace = true
 dbase.workspace = true

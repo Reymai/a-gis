@@ -119,14 +119,28 @@ pub const CATALOG: &[OpDoc] = &[
     },
     OpDoc {
         name: "area",
-        does: "Adds the area of each feature as a field: m² in a metric CRS, on the WGS84 ellipsoid for degrees and for Web Mercator (EPSG:3857), whose metres are stretched.",
-        params: &[INPUT, ("field", "name of the new field (default area_m2)")],
+        does: "Adds the area of each feature as a field: m² in a metric CRS (grid area), on the WGS84 ellipsoid for degrees and for Web Mercator (EPSG:3857), whose metres are stretched. The answer's `measure` says how; the accuracy is that of the input geometries, not of the decimals.",
+        params: &[
+            INPUT,
+            ("field", "name of the new field (default area_m2)"),
+            (
+                "geodesic",
+                "true to measure on the WGS84 ellipsoid in a projected CRS too (ground rather than grid area; default false)",
+            ),
+        ],
         example: r#"{"op": "area", "input": "apkaimes", "as": "apkaimes_area"}"#,
     },
     OpDoc {
         name: "length",
-        does: "Adds the length of lines, or the perimeter of polygons, as a field: metres in a metric CRS, on the WGS84 ellipsoid for degrees and for Web Mercator (EPSG:3857).",
-        params: &[INPUT, ("field", "name of the new field (default length_m)")],
+        does: "Adds the length of lines, or the perimeter of polygons, as a field: metres in a metric CRS (grid length), on the WGS84 ellipsoid for degrees and for Web Mercator (EPSG:3857). The accuracy is that of the input geometries, not of the decimals.",
+        params: &[
+            INPUT,
+            ("field", "name of the new field (default length_m)"),
+            (
+                "geodesic",
+                "true to measure on the WGS84 ellipsoid in a projected CRS too (default false)",
+            ),
+        ],
         example: r#"{"op": "length", "input": "river", "as": "river_length"}"#,
     },
     OpDoc {
@@ -217,7 +231,7 @@ pub const CATALOG: &[OpDoc] = &[
     },
     OpDoc {
         name: "distance",
-        does: "Adds the distance from each feature to the nearest feature of `target` (0 when they touch).",
+        does: "Adds the distance from each feature to the nearest feature of `target` (0 when they touch), planar in the CRS of `input`; the accuracy is that of the input geometries.",
         params: &[
             INPUT,
             ("target", "layer to measure to (required)"),

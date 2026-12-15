@@ -336,6 +336,13 @@ pub(crate) fn distance(p: DistanceParams, ctx: &mut Ctx) -> Result<Layer> {
     let b = align(a, ctx.layer(&p.target)?, &mut ctx.warnings)?;
     require_projected(a, "distance")?;
     let units = agis_io::crs::info(crs_of(a)?)?.units;
+    ctx.info.insert(
+        "measure".into(),
+        serde_json::json!({
+            "method": format!("planar, in {}", crs_of(a)?),
+            "accuracy": crate::util::MEASURE_ACCURACY,
+        }),
+    );
     let field = match p.field {
         Some(f) => f,
         None if units == "metre" => "distance_m".into(),

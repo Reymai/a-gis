@@ -28,9 +28,12 @@ Between LKS-92 and LKS-2020 A-GIS applies a null shift and says so: the two diff
 
 | | Read | Write |
 |---|---|---|
-| GeoJSON | `crs` member (legacy) or WGS84 | RFC 7946 rings; legacy `crs` member when not WGS84 |
-| CSV | `lon`/`lat`, `x`/`y` or a WKT column; or a table without geometry | points as two columns, other geometry as WKT |
+| GeoJSON | `crs` member (legacy) or WGS84 | RFC 7946 rings; legacy `crs` member, with a warning, when not WGS84 |
+| CSV | `lon`/`lat`, `x`/`y` or a WKT column; or a table without geometry; the CRS from a `.prj` beside it | points as two columns, other geometry as WKT; a `.prj` beside it |
 | Shapefile | `.prj` (OGC or ESRI WKT), `.cpg` encoding, `.zip` | `.shp .shx .dbf .prj .cpg`, UTF-8 |
+
+Coordinates are always written x, y (easting, northing or longitude, latitude), as GDAL and QGIS
+do, even where the EPSG axis order of the CRS is the other way round (3059 is northing, easting).
 
 Coordinates in GeoJSON and CSV are rounded to 0.1 mm (9 decimals in degrees, 4 in metres), so
 the same input gives the same bytes. `export` never overwrites a file unless given `--overwrite`.

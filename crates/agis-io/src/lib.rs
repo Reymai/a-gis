@@ -97,6 +97,24 @@ pub fn open(path: &Path) -> Result<Layer> {
     open_with(path, &OpenOptions::default()).map(|o| o.layer)
 }
 
+/// The CRS in a `.prj` next to a CSV, as A-GIS and GDAL write it; not when the `.prj` belongs
+/// to a Shapefile of the same name.
+fn csv_prj(path: &Path, limits: ReadLimits, warnings: &mut Vec<String>) -> Result<Option<Crs>> {
+    let prj = path.with_extension("prj");
+    if !prj.is_file() || path.with_extension("shp").exists() {
+        return Ok(None);
+    }
+    let wkt = String::from_utf8_lossy(&read_file(&prj, limits)?).into_owned();
+    let crs = crs::from_prj(&wkt);
+    if crs.is_none() {
+        warnings.push(format!(
+            "`{}` does not match a CRS in the built-in EPSG set; pass `crs` (CLI: --source-crs)",
+            prj.display()
+        ));
+    }
+    Ok(crs)
+}
+
 enum Source {
     File(PathBuf, Format),
     /// A zip archive and optionally the Shapefile inside it (`data.zip/roads.shp`).
@@ -170,7 +188,8 @@ pub fn open_with(path: &Path, opts: &OpenOptions) -> Result<Opened> {
         Source::File(p, Format::Csv) => {
             let r = format_csv::read(&read_file(&p, opts.limits)?, &p, stem(&p), &opts.csv)?;
             warnings.extend(r.warnings);
-            (r.layer, Format::Csv, None, r.lon_lat, r.has_geometry)
+            let declared = csv_prj(&p, opts.limits, &mut warnings)?;
+            (r.layer, Format::Csv, declared, r.lon_lat, r.has_geometry)
         }
         Source::File(p, Format::Shapefile) => {
             let parts = format_shp::parts_from_disk(&p, opts.limits)?;
@@ -381,25 +400,57 @@ fn encode(
         Some(p) => Some(p),
         None => geographic.map(|g| if g { 9 } else { 4 }),
     };
+    // RFC 7946 GeoJSON is WGS84 longitude/latitude only. A-GIS writes other CRSs with the
+    // legacy `crs` member, as GDAL does; most web tools ignore it and misplace the data.
+    if format == Format::GeoJson
+        && let Some(c) = layer.crs
+        && c != Crs::WGS84
+    {
+        warnings.push(format!(
+            "the GeoJSON is in {c}, not WGS84 longitude/latitude, so it does not follow RFC \
+             7946: most web tools will put it in the wrong place. Export with crs 4326 for \
+             interchange"
+        ));
+    }
+    if let Some(p) = opts.precision
+        && format != Format::Shapefile
+    {
+        warnings.extend(rounding_warning(layer, p));
+    }
     let mut stale = vec![];
     let files: Vec<(PathBuf, Vec<u8>)> = match format {
         Format::GeoJson => vec![(path.to_path_buf(), format_geojson::write(layer, precision)?)],
-        Format::Csv => vec![(
-            path.to_path_buf(),
-            format_csv::write(
-                layer,
-                precision,
-                geographic.unwrap_or_else(|| geom::looks_geographic(layer.bbox())),
-                if path
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("tsv"))
-                {
-                    b'\t'
-                } else {
-                    b','
-                },
-            )?,
-        )],
+        Format::Csv => {
+            let mut files = vec![(
+                path.to_path_buf(),
+                format_csv::write(
+                    layer,
+                    precision,
+                    geographic.unwrap_or_else(|| geom::looks_geographic(layer.bbox())),
+                    if path
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("tsv"))
+                    {
+                        b'\t'
+                    } else {
+                        b','
+                    },
+                )?,
+            )];
+            // CSV has no place for a CRS: a `.prj` next to it says it (GDAL reads it too),
+            // unless that name belongs to a Shapefile.
+            let prj = path.with_extension("prj");
+            match layer.crs {
+                Some(_) if path.with_extension("shp").exists() => warnings.push(format!(
+                    "`{}` belongs to a Shapefile, so the CRS of this CSV is not written; open it \
+                     again with `crs` (CLI: --source-crs)",
+                    prj.display()
+                )),
+                Some(c) => files.push((prj, crs::wkt(c)?.as_bytes().to_vec())),
+                None => {}
+            }
+            files
+        }
         Format::Shapefile => {
             if !path
                 .extension()
@@ -437,6 +488,43 @@ fn encode(
         warnings,
     };
     Ok((exported, files, stale))
+}
+
+/// Rounding coordinates to few decimals moves vertices, and can make valid polygons cross
+/// themselves; says how many when a `precision` was given.
+fn rounding_warning(layer: &Layer, precision: u32) -> Option<String> {
+    use agis_core::geo_types::Geometry as G;
+    use geo::Validation;
+    let p = precision.min(format_geojson::MAX_PRECISION);
+    let broken: Vec<usize> = layer
+        .features
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| {
+            let g = f.geometry.as_ref()?;
+            if !matches!(g, G::Polygon(_) | G::MultiPolygon(_)) || !g.is_valid() {
+                return None;
+            }
+            let mut rounded = g.clone();
+            geom::try_map_coords(&mut rounded, &mut |c| {
+                c.x = format_geojson::round(c.x, Some(p));
+                c.y = format_geojson::round(c.y, Some(p));
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .ok()?;
+            (!rounded.is_valid()).then_some(i)
+        })
+        .collect();
+    (!broken.is_empty()).then(|| {
+        let first: Vec<String> = broken.iter().take(5).map(usize::to_string).collect();
+        format!(
+            "rounding to {p} decimals makes {} valid polygon(s) invalid (features {}{}); use \
+             a higher precision, or leave it out for the default",
+            broken.len(),
+            first.join(", "),
+            if broken.len() > 5 { ", …" } else { "" }
+        )
+    })
 }
 
 fn crs_value(layer: &Layer) -> (Value, Vec<String>) {

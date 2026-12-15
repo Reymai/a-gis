@@ -354,6 +354,12 @@ pub(crate) fn check_number(name: &str, v: f64, min: f64, max: f64) -> Result<f64
 /// last-bit differences between the maths libraries of different systems
 /// (`hypot`, trigonometry), so the same input gives the same output
 /// everywhere.
+/// What the decimals of a measure mean, told with every measure (research 03 §5.1).
+pub(crate) const MEASURE_ACCURACY: &str = "values keep 4 decimals so that every platform gives \
+    the same numbers, not because they are that exact: their accuracy is that of the input \
+    geometries (typically centimetres to metres for positions; for an area, about perimeter × \
+    position error). Round them when reporting";
+
 pub(crate) fn measure_value(v: Option<f64>) -> Value {
     v.map(|x| (x * 1e4).round() / 1e4)
         .and_then(serde_json::Number::from_f64)

@@ -112,8 +112,9 @@ fn output_is_deterministic() {
     let src = agis_io::open(&path("riga/apkaimes_lks92.shp")).unwrap();
     let dir = tempfile::tempdir().unwrap();
     for ext in ["geojson", "csv", "shp"] {
-        let a = dir.path().join(format!("a.{ext}"));
-        let b = dir.path().join(format!("b.{ext}"));
+        // One name per format: a CSV writes a `.prj` too.
+        let a = dir.path().join(format!("a_{ext}.{ext}"));
+        let b = dir.path().join(format!("b_{ext}.{ext}"));
         let opts = ExportOptions {
             crs: Some(Crs::WGS84),
             ..Default::default()
@@ -503,6 +504,120 @@ fn opens_lks_2020_shapefiles() {
     assert_eq!((t.method, t.accuracy_m), ("null datum shift", Some(0.15)));
     assert!(
         done.warnings.iter().any(|w| w.contains("EPSG:10838")),
+        "{:?}",
+        done.warnings
+    );
+}
+
+#[test]
+fn projected_geojson_is_written_with_a_warning() {
+    let src = agis_io::open(&path("riga/apkaimes_lks92.shp")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let done = agis_io::export_with(
+        &src,
+        &dir.path().join("p.geojson"),
+        &ExportOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        done.warnings.iter().any(|w| w.contains("RFC 7946")),
+        "{:?}",
+        done.warnings
+    );
+    let wgs = ExportOptions {
+        crs: Some(Crs::WGS84),
+        ..Default::default()
+    };
+    let done = agis_io::export_with(&src, &dir.path().join("w.geojson"), &wgs).unwrap();
+    assert!(!done.warnings.iter().any(|w| w.contains("RFC 7946")));
+}
+
+#[test]
+fn csv_keeps_its_crs_in_a_prj() {
+    let src = agis_io::open(&path("riga/apkaimes_lks92.shp")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("c.csv");
+    let done = agis_io::export_with(&src, &csv, &ExportOptions::default()).unwrap();
+    assert!(
+        done.files.iter().any(|f| f.ends_with("c.prj")),
+        "{:?}",
+        done.files
+    );
+    let back = agis_io::open_with(&csv, &OpenOptions::default()).unwrap();
+    assert_eq!(back.layer.crs, Some(Crs::LKS92), "{:?}", back.warnings);
+
+    // Next to a Shapefile of the same name, the `.prj` is the Shapefile's.
+    agis_io::export_with(&src, &dir.path().join("s.shp"), &ExportOptions::default()).unwrap();
+    let done = agis_io::export_with(
+        &src,
+        &dir.path().join("s.csv"),
+        &ExportOptions {
+            crs: Some(Crs::WGS84),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        done.warnings
+            .iter()
+            .any(|w| w.contains("belongs to a Shapefile")),
+        "{:?}",
+        done.warnings
+    );
+    assert!(!done.files.iter().any(|f| f.ends_with(".prj")));
+    let shp = agis_io::open(&dir.path().join("s.shp")).unwrap();
+    assert_eq!(shp.crs, Some(Crs::LKS92));
+}
+
+#[test]
+fn coarse_rounding_that_breaks_polygons_is_reported() {
+    use agis_core::geo_types::polygon;
+    let thin = Layer {
+        id: "t".into(),
+        crs: Some(Crs::LKS92),
+        features: vec![Feature {
+            geometry: Some(Geometry::Polygon(
+                polygon![(x: 500_000.0, y: 300_000.0), (x: 500_010.0, y: 300_000.4), (x: 500_020.0, y: 300_000.0)],
+            )),
+            properties: Default::default(),
+        }],
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let opts = |p| ExportOptions {
+        precision: Some(p),
+        ..Default::default()
+    };
+    let done = agis_io::export_with(&thin, &dir.path().join("a.csv"), &opts(0)).unwrap();
+    assert!(
+        done.warnings.iter().any(|w| w.contains("0 decimals")),
+        "{:?}",
+        done.warnings
+    );
+    let done = agis_io::export_with(&thin, &dir.path().join("b.csv"), &opts(2)).unwrap();
+    assert!(!done.warnings.iter().any(|w| w.contains("decimals")));
+}
+
+#[test]
+fn shapefile_says_which_polygon_parts_it_leaves_out() {
+    use agis_core::geo_types::{MultiPolygon, Polygon, polygon};
+    let layer = Layer {
+        id: "m".into(),
+        crs: Some(Crs::LKS92),
+        features: vec![Feature {
+            geometry: Some(Geometry::MultiPolygon(MultiPolygon(vec![
+                polygon![(x: 0.0, y: 0.0), (x: 1.0, y: 0.0), (x: 1.0, y: 1.0)],
+                Polygon::new(LineString(vec![]), vec![]),
+            ]))),
+            properties: Default::default(),
+        }],
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let done =
+        agis_io::export_with(&layer, &dir.path().join("m.shp"), &ExportOptions::default()).unwrap();
+    assert!(
+        done.warnings
+            .iter()
+            .any(|w| w.contains("left out (features 0)")),
         "{:?}",
         done.warnings
     );

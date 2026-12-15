@@ -450,8 +450,25 @@ fn run_steps(pipeline: &Value, session: &mut Session, opts: &RunOptions) -> Resu
     if !written.is_empty() {
         answer["outputs"] = Value::Array(written);
     }
+    if layers_reprojected_or_measured(&answer) {
+        answer["engine"] = json!({
+            "agis": env!("CARGO_PKG_VERSION"),
+            "crs": agis_io::crs::ENGINE,
+        });
+    }
     if !warnings.is_empty() {
         answer["warnings"] = Value::from(warnings);
     }
     Ok(answer)
+}
+
+/// Whether a step reprojected or measured: the answers whose numbers depend on the versions
+/// of the CRS libraries (research 05 §7).
+fn layers_reprojected_or_measured(answer: &Value) -> bool {
+    ["layers", "outputs"].iter().any(|k| {
+        answer[k].as_array().is_some_and(|l| {
+            l.iter()
+                .any(|l| l.get("transformation").is_some() || l.get("measure").is_some())
+        })
+    })
 }

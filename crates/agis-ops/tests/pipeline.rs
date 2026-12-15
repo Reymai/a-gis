@@ -896,3 +896,53 @@ fn mixing_lks_92_and_lks_2020_is_never_silent() {
         "{w}"
     );
 }
+
+#[test]
+fn measures_say_how_they_were_made_and_how_exact_they_are() {
+    let mut s = example_session();
+    let answer = run(
+        &mut s,
+        step(json!({"op": "area", "input": "apkaimes", "as": "grid"})),
+    )
+    .unwrap();
+    let m = &answer["layers"][0]["measure"];
+    assert!(
+        m["method"].as_str().unwrap().starts_with("planar"),
+        "{answer}"
+    );
+    assert!(m["accuracy"].as_str().unwrap().contains("input geometries"));
+    assert!(
+        answer["engine"]["crs"]
+            .as_str()
+            .unwrap()
+            .contains("proj4rs"),
+        "{answer}"
+    );
+    let answer = run(
+        &mut s,
+        step(json!({"op": "area", "input": "apkaimes", "geodesic": true, "as": "ground"})),
+    )
+    .unwrap();
+    assert!(
+        answer["layers"][0]["measure"]["method"]
+            .as_str()
+            .unwrap()
+            .starts_with("geodesic")
+    );
+    // Grid area in LKS-92 is 0.08 % below the ground area at Riga.
+    let (grid, ground) = (total(&s, "grid", "area_m2"), total(&s, "ground", "area_m2"));
+    assert!(
+        (ground / grid - 1.0 - 0.0008).abs() < 0.0001,
+        "{grid} {ground}"
+    );
+    assert_eq!(s.get("ground").unwrap().crs, Some(Crs::LKS92));
+    let answer = run(
+        &mut s,
+        step(json!({"op": "distance", "input": "shops", "target": "river", "as": "d"})),
+    )
+    .unwrap();
+    assert!(
+        answer["layers"][0]["measure"]["method"].is_string(),
+        "{answer}"
+    );
+}
