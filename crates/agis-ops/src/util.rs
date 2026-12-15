@@ -129,6 +129,9 @@ pub(crate) fn align<'a>(
         "layer `{}` is in {from} and was reprojected to {to}, the CRS of `{}`, for this step",
         other.id, base.id
     ));
+    warnings.extend(agis_io::crs::shift_warning(&agis_io::crs::transformation(
+        from, to,
+    )?));
     agis_io::reproject(other, to).map(Cow::Owned)
 }
 

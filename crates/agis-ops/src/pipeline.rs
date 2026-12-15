@@ -420,6 +420,7 @@ fn run_steps(pipeline: &Value, session: &mut Session, opts: &RunOptions) -> Resu
         obj.insert("id".into(), Value::from(id));
         obj.insert("step".into(), Value::from(n));
         obj.insert("op".into(), Value::from(op));
+        obj.extend(out.info);
         if !out.warnings.is_empty() {
             let mut all: Vec<Value> = out.warnings.into_iter().map(Value::from).collect();
             if let Some(Value::Array(w)) = obj.remove("warnings") {

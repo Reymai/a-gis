@@ -35,8 +35,16 @@ fn crs_name(code: u16) -> Option<&'static str> {
         .map(|i| CRS_NAMES[i].1)
 }
 
+include!("crs_extra.rs");
+
+/// An EPSG code of the built-in set and its proj4 string.
+pub(crate) struct Def {
+    pub code: u16,
+    pub proj4: &'static str,
+}
+
 /// The proj4 definition of an EPSG code in the built-in set.
-pub(crate) fn definition(crs: Crs) -> Result<crs_definitions::Def> {
+pub(crate) fn definition(crs: Crs) -> Result<Def> {
     let code = u16::try_from(crs.epsg).map_err(|_| Error::UnknownCrs {
         epsg: crs.epsg,
         hint: format!(
@@ -44,7 +52,17 @@ pub(crate) fn definition(crs: Crs) -> Result<crs_definitions::Def> {
              or reproject the data with GDAL first"
         ),
     })?;
-    crs_definitions::from_code(code).ok_or_else(|| Error::UnknownCrs {
+    let builtin = crs_definitions::from_code(code).map(|d| Def {
+        code: d.code,
+        proj4: d.proj4,
+    });
+    let extra = || {
+        EXTRA_CRS
+            .iter()
+            .find(|(c, ..)| *c == code)
+            .map(|(code, _, proj4, _)| Def { code: *code, proj4 })
+    };
+    builtin.or_else(extra).ok_or_else(|| Error::UnknownCrs {
         epsg: crs.epsg,
         hint: format!("it is not in the built-in EPSG set; {HINT}"),
     })
@@ -82,6 +100,12 @@ const KNOWN_EXTENTS: &[(u32, &str, [f64; 4], &str)] = &[
     (
         3059,
         "LKS-92 / Latvia TM",
+        [100_000.0, 100_000.0, 860_000.0, 520_000.0],
+        "E ≈ 200–761 km, N ≈ 170–440 km (false northing −6 000 000 m)",
+    ),
+    (
+        10306,
+        "LKS-2020 / Latvia TM",
         [100_000.0, 100_000.0, 860_000.0, 520_000.0],
         "E ≈ 200–761 km, N ≈ 170–440 km (false northing −6 000 000 m)",
     ),
@@ -130,11 +154,114 @@ pub fn check_features(
     noun: &str,
     first: usize,
 ) -> Result<Vec<String>> {
+    let mut warnings = fit_warnings(crs, bboxes, noun, first)?;
+    warnings.extend(placeholder_warning(bboxes, noun, first));
+    if is_geographic(crs)? {
+        warnings.extend(swap_warning(bboxes, noun, first));
+    }
+    Ok(warnings)
+}
+
+/// Feature numbers for a message: the first five, then "…".
+fn numbers(list: &[usize], first: usize) -> String {
+    let mut s: Vec<String> = list
+        .iter()
+        .take(5)
+        .map(|i| (i + first).to_string())
+        .collect();
+    if list.len() > 5 {
+        s.push("…".into());
+    }
+    s.join(", ")
+}
+
+/// Points at exactly 0,0 ("Null Island") or with one coordinate exactly 0: what an empty
+/// coordinate becomes in many exports.
+fn placeholder_warning(bboxes: &[Option<[f64; 4]>], noun: &str, first: usize) -> Option<String> {
+    let (mut zero, mut axis) = (vec![], vec![]);
+    for (i, b) in bboxes.iter().enumerate() {
+        let Some([x0, y0, x1, y1]) = *b else { continue };
+        if x0 != x1 || y0 != y1 {
+            continue;
+        }
+        match (x0 == 0.0, y0 == 0.0) {
+            (true, true) => zero.push(i),
+            (true, false) | (false, true) => axis.push(i),
+            _ => {}
+        }
+    }
+    let mut parts = vec![];
+    if !zero.is_empty() {
+        parts.push(format!(
+            "{} {noun}(s) at exactly 0,0 ({noun}s {})",
+            zero.len(),
+            numbers(&zero, first)
+        ));
+    }
+    if !axis.is_empty() {
+        parts.push(format!(
+            "{} with one coordinate exactly 0 ({noun}s {})",
+            axis.len(),
+            numbers(&axis, first)
+        ));
+    }
+    (!parts.is_empty()).then(|| {
+        format!(
+            "{}: usually empty coordinates written as 0, not real places; filter them out",
+            parts.join(" and ")
+        )
+    })
+}
+
+/// Longitude/latitude of the Baltic states, with a margin.
+const BALTICS: [f64; 4] = [20.0, 53.5, 28.5, 60.0];
+
+fn within(b: [f64; 4], r: [f64; 4]) -> bool {
+    b[0] >= r[0] && b[2] <= r[2] && b[1] >= r[1] && b[3] <= r[3]
+}
+
+/// Degrees with latitude and longitude in the wrong order. A swap cannot be told from the
+/// numbers in general, so this looks for the region A-GIS is mostly used for: features that
+/// land in the Baltics only when swapped (Riga swapped is in the Gulf of Oman).
+fn swap_warning(bboxes: &[Option<[f64; 4]>], noun: &str, first: usize) -> Option<String> {
+    let (mut inside, mut swapped) = (0, vec![]);
+    for (i, b) in bboxes.iter().enumerate() {
+        let Some(b) = *b else { continue };
+        if within(b, BALTICS) {
+            inside += 1;
+        } else if within([b[1], b[0], b[3], b[2]], BALTICS) {
+            swapped.push(i);
+        }
+    }
+    if swapped.is_empty() {
+        return None;
+    }
+    Some(if inside == 0 {
+        "the coordinates look like latitude/longitude in the wrong order: swapped, they fall \
+             in the Baltic states. If that is where the data is, put the longitude first (x = \
+             lon, y = lat)"
+            .to_string()
+    } else {
+        format!(
+            "{} {noun}(s) look like latitude/longitude in the wrong order ({noun}s {}): \
+             swapped, they fall in the Baltic states with the rest of the layer",
+            swapped.len(),
+            numbers(&swapped, first)
+        )
+    })
+}
+
+/// The checks of [`check_features`] on where the coordinates may be in `crs`.
+fn fit_warnings(
+    crs: Crs,
+    bboxes: &[Option<[f64; 4]>],
+    noun: &str,
+    first: usize,
+) -> Result<Vec<String>> {
     let all = union_bbox(bboxes.iter().flatten().copied());
     let Some(all) = all else { return Ok(vec![]) };
     // Most layers fit as a whole: one check.
-    let whole = check_coordinates(crs, all);
-    if let Ok(None) = whole {
+    if let Ok(None) = check_coordinates(crs, all) {
         return Ok(vec![]);
     }
     let geographic = is_geographic(crs)?;
@@ -145,12 +272,22 @@ pub fn check_features(
     let (mut outside, mut inside) = (vec![], vec![]);
     for (i, b) in bboxes.iter().enumerate() {
         if let Some(b) = b {
+            // 0,0 placeholders are reported on their own (see `placeholder_warning`).
+            if *b == [0.0; 4] {
+                continue;
+            }
             if misfits(geographic, extent, *b) {
                 outside.push((i, *b));
             } else {
                 inside.push(*b);
             }
         }
+    }
+    if outside.is_empty() {
+        return match union_bbox(inside) {
+            Some(b) => check_coordinates(crs, b).map(|w| w.into_iter().collect()),
+            None => Ok(vec![]),
+        };
     }
     if outside.len() * 2 > outside.len() + inside.len() || inside.is_empty() {
         let union = union_bbox(outside.iter().map(|(_, b)| *b)).unwrap_or(all);
@@ -159,22 +296,14 @@ pub fn check_features(
             Ok(_) => check_coordinates(crs, outside[0].1).map(|_| vec![]),
         };
     }
-    if outside.is_empty() {
-        return whole.map(|w| w.into_iter().collect());
-    }
-    let numbers: Vec<String> = outside
-        .iter()
-        .take(5)
-        .map(|(i, _)| (i + first).to_string())
-        .collect();
+    let idx: Vec<usize> = outside.iter().map(|(i, _)| *i).collect();
     let mut warnings = vec![format!(
-        "{} of {} {noun}s have coordinates that cannot be in {crs} ({noun}s {}{}): bad values \
+        "{} of {} {noun}s have coordinates that cannot be in {crs} ({noun}s {}): bad values \
          such as 0,0 placeholders, or data outside the area of the CRS. They are kept as they \
          are; filter out the bad ones before measuring",
         outside.len(),
         outside.len() + inside.len(),
-        numbers.join(", "),
-        if outside.len() > 5 { ", …" } else { "" }
+        numbers(&idx, first)
     )];
     if let Some(b) = union_bbox(inside) {
         warnings.extend(check_coordinates(crs, b)?);
@@ -358,6 +487,105 @@ pub fn datum_warning(crs: Crs) -> Option<String> {
     ))
 }
 
+/// How reprojecting between two CRSs moves positions, and how accurately: told to the agent
+/// with every reprojection, because an unknown accuracy is not zero error.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Transformation {
+    pub from: u32,
+    pub to: u32,
+    /// `projection only` (same datum), `null datum shift`, `Helmert (3 parameters)`,
+    /// `Helmert (7 parameters)` or `grid shift (not supported)`.
+    pub method: &'static str,
+    /// Metres; `None` when unknown.
+    pub accuracy_m: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// The datum named in the WKT of a CRS (`DATUM["..."]`).
+fn datum_name(crs: Crs) -> Option<&'static str> {
+    let w = wkt(crs).ok()?;
+    let start = w.find("DATUM[\"")? + 7;
+    let len = w[start..].find('"')?;
+    Some(&w[start..start + len])
+}
+
+const LKS92_DATUM: &str = "Latvia_1992";
+const LKS2020_DATUM: &str = "Latvian_coordinate_system_2020";
+
+/// The transformation A-GIS applies between two CRSs (proj4rs, without grid files).
+pub fn transformation(from: Crs, to: Crs) -> Result<Transformation> {
+    let (df, dt) = (definition(from)?, definition(to)?);
+    let t = |method, accuracy_m, note: Option<String>| Transformation {
+        from: from.epsg,
+        to: to.epsg,
+        method,
+        accuracy_m,
+        note,
+    };
+    let (nf, nt) = (datum_name(from), datum_name(to));
+    if nf.is_some() && nf == nt {
+        return Ok(t("projection only", Some(0.0), None));
+    }
+    let grids = |p: &str| {
+        proj4_param(p, "nadgrids").is_some_and(|g| g.split(',').any(|g| g != "@null"))
+            || proj4_param(p, "datum").is_some_and(|d| d.eq_ignore_ascii_case("NAD27"))
+    };
+    let towgs84 = |p: &str| -> Vec<f64> {
+        proj4_param(p, "towgs84")
+            .map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect())
+            .unwrap_or_default()
+    };
+    let seven = |p: &str| {
+        let v = towgs84(p);
+        (v.len() == 7 && v[3..].iter().any(|x| *x != 0.0))
+            || proj4_param(p, "datum").is_some_and(|d| {
+                SEVEN_PARAMETER_DATUMS
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case(d))
+            })
+    };
+    let shifted = |p: &str| towgs84(p).iter().any(|x| *x != 0.0) || seven(p);
+    if grids(df.proj4) || grids(dt.proj4) {
+        return Ok(t(
+            "grid shift (not supported)",
+            None,
+            Some("the datum shift needs grid files, which A-GIS does not ship".into()),
+        ));
+    }
+    if seven(df.proj4) || seven(dt.proj4) {
+        return Ok(t("Helmert (7 parameters)", None, None));
+    }
+    if shifted(df.proj4) || shifted(dt.proj4) {
+        return Ok(t("Helmert (3 parameters)", None, None));
+    }
+    let lks = [nf, nt];
+    if lks.contains(&Some(LKS92_DATUM)) && lks.contains(&Some(LKS2020_DATUM)) {
+        return Ok(t(
+            "null datum shift",
+            Some(0.15),
+            Some(
+                "LKS-92 and LKS-2020 positions differ by about 0.07–0.15 m (north-west); the \
+                 NTv2 grid that corrects this (EPSG:10838) is not in A-GIS, so coordinates are \
+                 carried over unchanged. Do not mix the two in survey or cadastre work"
+                    .into(),
+            ),
+        ));
+    }
+    // Datums tied to ITRF/ETRF (WGS 84, ETRS89, LKS-92, LKS-2020…): EPSG lists these null
+    // transformations with an accuracy of 1 m, mostly plate motion since the datum's epoch.
+    Ok(t("null datum shift", Some(1.0), None))
+}
+
+/// The note of a null datum shift that is known to move positions (LKS-92 ↔ LKS-2020), as a
+/// warning; the other cases are covered by [`datum_warning`].
+pub fn shift_warning(t: &Transformation) -> Option<String> {
+    (t.method == "null datum shift")
+        .then(|| t.note.clone())
+        .flatten()
+        .map(|n| format!("EPSG:{} → EPSG:{}: {n}", t.from, t.to))
+}
+
 /// A `proj4rs` projection for an EPSG code.
 fn proj(crs: Crs) -> Result<Proj> {
     let def = definition(crs)?;
@@ -475,6 +703,8 @@ const ESRI_NAMES: &[(&str, u32)] = &[
     ("gcsetrs1989", 4258),
     ("gcslks1992", 4661),
     ("lks1992latviatm", 3059),
+    ("lks2020", 10305),
+    ("lks2020latviatm", 10306),
     ("gcslks1994", 4669),
     ("lks1994lithuaniatm", 3346),
     ("estonian1997", 3301),
@@ -676,6 +906,102 @@ mod tests {
             .unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn knows_lks_2020() {
+        let i = info(Crs::epsg(10306)).unwrap();
+        assert_eq!(i.name, "LKS-2020 / Latvia TM");
+        assert!(!i.geographic);
+        assert!(info(Crs::epsg(10305)).unwrap().geographic);
+        assert!(
+            wkt(Crs::epsg(10306))
+                .unwrap()
+                .contains("AUTHORITY[\"EPSG\",\"10306\"]]")
+        );
+        let esri = r#"PROJCS["LKS-2020_Latvia_TM",GEOGCS["LKS-2020",DATUM["Latvian_coordinate_system_2020",SPHEROID["GRS_1980",6378137.0,298.257222101]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",500000.0],PARAMETER["False_Northing",-6000000.0],PARAMETER["Central_Meridian",24.0],PARAMETER["Scale_Factor",0.9996],PARAMETER["Latitude_Of_Origin",0.0],UNIT["Meter",1.0]]"#;
+        assert_eq!(from_prj(esri), Some(Crs::epsg(10306)));
+        assert_eq!(
+            from_prj(wkt(Crs::epsg(10306)).unwrap()),
+            Some(Crs::epsg(10306))
+        );
+        // Same projection as LKS-92: Riga keeps its coordinates under the null shift.
+        let mut l = Layer {
+            id: "p".into(),
+            crs: Some(Crs::LKS92),
+            features: vec![agis_core::Feature {
+                geometry: Some(agis_core::geo_types::Point::new(506_387.0, 311_825.0).into()),
+                properties: Default::default(),
+            }],
+        };
+        reproject_in_place(&mut l, Crs::epsg(10306)).unwrap();
+        let b = l.bbox().unwrap();
+        assert!(
+            (b[0] - 506_387.0).abs() < 1e-6 && (b[1] - 311_825.0).abs() < 1e-6,
+            "{b:?}"
+        );
+    }
+
+    #[test]
+    fn describes_transformations() {
+        let t = |a, b| transformation(Crs::epsg(a), Crs::epsg(b)).unwrap();
+        let same = t(4326, 3857);
+        assert_eq!(
+            (same.method, same.accuracy_m),
+            ("projection only", Some(0.0))
+        );
+        assert_eq!(t(3059, 4661).method, "projection only");
+        let null = t(3059, 4326);
+        assert_eq!(
+            (null.method, null.accuracy_m),
+            ("null datum shift", Some(1.0))
+        );
+        assert_eq!(t(25884, 4326).accuracy_m, Some(1.0));
+        let lks = t(3059, 10306);
+        assert_eq!(
+            (lks.method, lks.accuracy_m),
+            ("null datum shift", Some(0.15))
+        );
+        assert!(shift_warning(&lks).unwrap().contains("EPSG:10838"));
+        assert_eq!(shift_warning(&null), None);
+        let helmert = t(31467, 4326);
+        assert_eq!(
+            (helmert.method, helmert.accuracy_m),
+            ("Helmert (7 parameters)", None)
+        );
+    }
+
+    #[test]
+    fn flags_placeholders_and_swapped_axes() {
+        let riga = Some([24.1, 56.95, 24.1, 56.95]);
+        let swapped = Some([56.95, 24.1, 56.95, 24.1]);
+        let zero = Some([0.0; 4]);
+        let w = check_features(Crs::WGS84, &[swapped, zero, None], "feature", 0).unwrap();
+        let w = w.join("\n");
+        assert!(w.contains("exactly 0,0 (features 1)"), "{w}");
+        assert!(w.contains("wrong order: swapped"), "{w}");
+        let w = check_features(Crs::WGS84, &[riga, riga, swapped], "row", 1)
+            .unwrap()
+            .join("\n");
+        assert!(
+            w.contains("1 row(s) look like") && w.contains("rows 3"),
+            "{w}"
+        );
+        let axis = Some([24.1, 0.0, 24.1, 0.0]);
+        let w = check_features(Crs::WGS84, &[riga, axis], "feature", 0)
+            .unwrap()
+            .join("\n");
+        assert!(w.contains("one coordinate exactly 0 (features 1)"), "{w}");
+        assert!(
+            check_features(Crs::WGS84, &[riga, riga], "feature", 0)
+                .unwrap()
+                .is_empty()
+        );
+        // A 0,0 placeholder in LKS-92 is reported once, as a placeholder.
+        let lks = Some([506_000.0, 312_000.0, 506_000.0, 312_000.0]);
+        let w = check_features(Crs::LKS92, &[lks, lks, zero], "feature", 0).unwrap();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("exactly 0,0"), "{w:?}");
     }
 
     #[test]

@@ -282,6 +282,9 @@ pub struct Exported {
     pub bytes: u64,
     pub features: usize,
     pub crs: Option<u32>,
+    /// How the layer was reprojected into `crs`, when it was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transformation: Option<crs::Transformation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
@@ -346,11 +349,17 @@ fn encode(
         None => Format::from_path(path)?,
     };
     let mut warnings = vec![];
+    let mut transformation = None;
     let reprojected;
     let layer = match opts.crs {
         Some(to) if layer.crs != Some(to) => {
             for c in layer.crs.into_iter().chain([to]) {
                 warnings.extend(crs::datum_warning(c));
+            }
+            if let Some(from) = layer.crs {
+                let t = crs::transformation(from, to)?;
+                warnings.extend(crs::shift_warning(&t));
+                transformation = Some(t);
             }
             reprojected = reproject(layer, to)?;
             &reprojected
@@ -424,6 +433,7 @@ fn encode(
         bytes: files.iter().map(|(_, b)| b.len() as u64).sum(),
         features: layer.features.len(),
         crs: layer.crs.map(|c| c.epsg),
+        transformation,
         warnings,
     };
     Ok((exported, files, stale))
