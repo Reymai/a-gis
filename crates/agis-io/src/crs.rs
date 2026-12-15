@@ -93,6 +93,95 @@ const KNOWN_EXTENTS: &[(u32, &str, [f64; 4], &str)] = &[
     ),
 ];
 
+/// Whether coordinates spanning `bbox` cannot be in a CRS at all: the cases where
+/// [`check_coordinates`] gives an error.
+fn misfits(geographic: bool, extent: Option<[f64; 4]>, [x0, y0, x1, y1]: [f64; 4]) -> bool {
+    if geographic {
+        let eps = GEOGRAPHIC_SLACK;
+        return !(y0 >= -90.0 - eps && y1 <= 90.0 + eps && x0 >= -180.0 - eps && x1 <= 360.0 + eps);
+    }
+    extent.is_some_and(|[ex0, ey0, ex1, ey1]| !(x0 <= ex1 && x1 >= ex0 && y0 <= ey1 && y1 >= ey0))
+}
+
+fn union_bbox(boxes: impl IntoIterator<Item = [f64; 4]>) -> Option<[f64; 4]> {
+    boxes.into_iter().reduce(|a, b| {
+        [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]
+    })
+}
+
+/// Slack for round-off from reprojection (180.000000001), in degrees.
+const GEOGRAPHIC_SLACK: f64 = 1e-6;
+
+/// Checks the coordinates of each feature against `crs`, given the bounding box of each
+/// (`None` for no geometry), so that a few bad rows do not condemn a whole file.
+///
+/// - `Err` when most features cannot be in `crs`: the CRS is wrong.
+/// - Otherwise the warnings: the features that cannot be in `crs` (bad values such as 0,0
+///   placeholders, or data outside its area), numbered from `first` and called `noun` ("feature", "row"), and what
+///   [`check_coordinates`] says about the rest.
+pub fn check_features(
+    crs: Crs,
+    bboxes: &[Option<[f64; 4]>],
+    noun: &str,
+    first: usize,
+) -> Result<Vec<String>> {
+    let all = union_bbox(bboxes.iter().flatten().copied());
+    let Some(all) = all else { return Ok(vec![]) };
+    // Most layers fit as a whole: one check.
+    let whole = check_coordinates(crs, all);
+    if let Ok(None) = whole {
+        return Ok(vec![]);
+    }
+    let geographic = is_geographic(crs)?;
+    let extent = KNOWN_EXTENTS
+        .iter()
+        .find(|(c, ..)| *c == crs.epsg)
+        .map(|(_, _, e, _)| *e);
+    let (mut outside, mut inside) = (vec![], vec![]);
+    for (i, b) in bboxes.iter().enumerate() {
+        if let Some(b) = b {
+            if misfits(geographic, extent, *b) {
+                outside.push((i, *b));
+            } else {
+                inside.push(*b);
+            }
+        }
+    }
+    if outside.len() * 2 > outside.len() + inside.len() || inside.is_empty() {
+        let union = union_bbox(outside.iter().map(|(_, b)| *b)).unwrap_or(all);
+        return match check_coordinates(crs, union) {
+            Err(e) => Err(e),
+            Ok(_) => check_coordinates(crs, outside[0].1).map(|_| vec![]),
+        };
+    }
+    if outside.is_empty() {
+        return whole.map(|w| w.into_iter().collect());
+    }
+    let numbers: Vec<String> = outside
+        .iter()
+        .take(5)
+        .map(|(i, _)| (i + first).to_string())
+        .collect();
+    let mut warnings = vec![format!(
+        "{} of {} {noun}s have coordinates that cannot be in {crs} ({noun}s {}{}): bad values \
+         such as 0,0 placeholders, or data outside the area of the CRS. They are kept as they \
+         are; filter out the bad ones before measuring",
+        outside.len(),
+        outside.len() + inside.len(),
+        numbers.join(", "),
+        if outside.len() > 5 { ", …" } else { "" }
+    )];
+    if let Some(b) = union_bbox(inside) {
+        warnings.extend(check_coordinates(crs, b)?);
+    }
+    Ok(warnings)
+}
+
 /// Checks that coordinates spanning `bbox` can be in `crs`.
 ///
 /// - `Err`: they cannot (degrees out of range, or far outside the area of use of a code A-GIS
@@ -104,8 +193,7 @@ pub fn check_coordinates(crs: Crs, bbox: [f64; 4]) -> Result<Option<String>> {
     let span = format!("x {x0:.6}…{x1:.6}, y {y0:.6}…{y1:.6}");
     let wrong = |why: String| Error::Invalid(format!("the coordinates ({span}) {why}"));
     if is_geographic(crs)? {
-        // A little slack for round-off from reprojection (180.000000001).
-        const EPS: f64 = 1e-6;
+        const EPS: f64 = GEOGRAPHIC_SLACK;
         let lat_ok = y0 >= -90.0 - EPS && y1 <= 90.0 + EPS;
         if lat_ok && x0 >= -180.0 - EPS && x1 <= 180.0 + EPS {
             return Ok(None);

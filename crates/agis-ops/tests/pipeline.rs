@@ -656,11 +656,14 @@ fn buffer_and_distance_refuse_mercator_metres() {
         step(json!({"op": "buffer", "input": "shops_merc", "distance": 100, "as": "b"})),
     );
     assert!(e.contains("Mercator") && e.contains("reproject"), "{e}");
-    let e = err(
-        &mut s,
-        step(json!({"op": "distance", "input": "shops_merc", "target": "river_merc", "as": "d"})),
-    );
-    assert!(e.contains("Mercator"), "{e}");
+    for op in [
+        json!({"op": "distance", "input": "shops_merc", "target": "river_merc", "as": "d"}),
+        json!({"op": "nearest", "input": "shops_merc", "target": "river_merc", "as": "n"}),
+        json!({"op": "spatial_join", "input": "shops_merc", "join": "river_merc", "predicate": "within_distance", "distance": 100, "as": "j"}),
+    ] {
+        let e = err(&mut s, step(op));
+        assert!(e.contains("Mercator"), "{e}");
+    }
 }
 
 #[test]
@@ -755,4 +758,100 @@ fn grid_and_simplify_warn_about_mercator_units() {
     .unwrap();
     let w = answer["layers"][0]["warnings"].to_string();
     assert!(w.contains("Mercator") && w.contains("`size` 1000"), "{w}");
+}
+
+#[test]
+fn a_mercator_polygon_with_a_hole_measures_on_the_ellipsoid() {
+    let mut s = Session::new();
+    // A 0.1° cell at Riga with a hole of a quarter of it, both rings counter-clockwise.
+    let cell = polygon!(
+        exterior: [(x: 24.0, y: 56.9), (x: 24.1, y: 56.9), (x: 24.1, y: 57.0), (x: 24.0, y: 57.0)],
+        interiors: [[(x: 24.025, y: 56.925), (x: 24.075, y: 56.925), (x: 24.075, y: 56.975), (x: 24.025, y: 56.975)]],
+    );
+    let wgs = Layer {
+        id: "wgs".into(),
+        crs: Some(Crs::WGS84),
+        features: vec![Feature {
+            geometry: Some(Geometry::Polygon(cell)),
+            properties: Map::new(),
+        }],
+    };
+    let mut merc = agis_io::reproject(&wgs, Crs::epsg(3857)).unwrap();
+    merc.id = "merc".into();
+    s.insert(wgs);
+    s.insert(merc);
+    run(
+        &mut s,
+        step(json!({"op": "area", "input": "wgs", "as": "a"})),
+    )
+    .unwrap();
+    run(
+        &mut s,
+        step(json!({"op": "area", "input": "merc", "as": "b"})),
+    )
+    .unwrap();
+    let (a, b) = (total(&s, "a", "area_m2"), total(&s, "b", "area_m2"));
+    // About 67.4 km² for the cell, three quarters of it with the hole.
+    assert!((a / 1e6 - 50.5).abs() < 1.0, "{a}");
+    assert!((b / a - 1.0).abs() < 1e-6, "{a} {b}");
+}
+
+#[test]
+fn an_area_over_half_the_earth_is_flagged() {
+    let mut s = Session::new();
+    // A box around Fiji written across the antimeridian: 179 → −179.
+    s.insert(Layer {
+        id: "fiji".into(),
+        crs: Some(Crs::WGS84),
+        features: vec![Feature {
+            geometry: Some(Geometry::Polygon(
+                polygon![(x: 179., y: -18.), (x: -179., y: -18.), (x: -179., y: -17.), (x: 179., y: -17.)],
+            )),
+            properties: Map::new(),
+        }],
+    });
+    let answer = run(
+        &mut s,
+        step(json!({"op": "area", "input": "fiji", "as": "a"})),
+    )
+    .unwrap();
+    let w = answer["layers"][0]["warnings"].to_string();
+    assert!(w.contains("antimeridian"), "{w}");
+}
+
+#[test]
+fn a_few_bad_rows_do_not_condemn_the_table() {
+    let mut s = Session::new();
+    let rows = [(506_000.0, 312_000.0), (507_000.0, 313_000.0), (0.0, 0.0)];
+    s.insert(Layer {
+        id: "t".into(),
+        crs: None,
+        features: rows
+            .iter()
+            .map(|(x, y)| Feature {
+                geometry: None,
+                properties: json!({"x": x, "y": y}).as_object().unwrap().clone(),
+            })
+            .collect(),
+    });
+    let answer = run(
+        &mut s,
+        step(json!({"op": "points_from_table", "input": "t", "x": "x", "y": "y", "crs": 3059, "as": "p"})),
+    )
+    .unwrap();
+    let w = answer["layers"][0]["warnings"].to_string();
+    assert!(w.contains("1 of 3 rows") && w.contains("rows 3"), "{w}");
+    assert_eq!(s.get("p").unwrap().crs, Some(Crs::LKS92));
+}
+
+#[test]
+fn a_grid_box_must_fit_its_crs() {
+    let mut s = Session::new();
+    let e = err(
+        &mut s,
+        step(
+            json!({"op": "grid", "extent": [24.0, 56.9, 24.3, 57.1], "crs": 3059, "size": 1000, "as": "g"}),
+        ),
+    );
+    assert!(e.contains("pass 4326"), "{e}");
 }

@@ -334,6 +334,9 @@ fn length_of(g: &Geometry<f64>, m: &Metric) -> f64 {
     }
 }
 
+/// Half the area of the WGS84 ellipsoid, in m².
+const HALF_EARTH_M2: f64 = 2.55e14;
+
 fn area_of(g: &Geometry<f64>, m: &Metric) -> f64 {
     use geo::Area;
     use geo::orient::{Direction, Orient};
@@ -384,7 +387,8 @@ fn measure(
         ctx.warn(format!(
             "`{}` is in {}, a Mercator projection whose metres are stretched by \
              1/cos(latitude) (×1.8 for lengths, ×3.4 for areas at Riga): the {what} is computed \
-             on the WGS84 ellipsoid instead, in metres",
+             on the WGS84 ellipsoid instead, in metres (edges as geodesics: a straight Mercator \
+             edge is a rhumb line, which differs only for edges hundreds of km long)",
             layer.id,
             crate::util::crs_of(layer)?
         ));
@@ -403,6 +407,28 @@ fn measure(
     let values = par::map(&measured.features, |_, feat| {
         feat.geometry.as_ref().map(|g| f(g, &m))
     });
+    // No feature can cover more than half the Earth (2.55e14 m²) by accident: such an area
+    // comes from a ring that crosses the antimeridian or is broken, whose orientation in
+    // longitude/latitude means nothing.
+    if what == "area" && m.on_ellipsoid() {
+        let huge: Vec<String> = values
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.is_some_and(|v| v > HALF_EARTH_M2))
+            .map(|(i, _)| i.to_string())
+            .collect();
+        if !huge.is_empty() {
+            ctx.warn(format!(
+                "{} feature(s) of `{}` measure more than half the Earth (features {}{}): their \
+                 rings probably cross the antimeridian (±180°) or are broken, so the area is \
+                 wrong; split them at 180° or fix their rings",
+                huge.len(),
+                layer.id,
+                huge.iter().take(5).cloned().collect::<Vec<_>>().join(", "),
+                if huge.len() > 5 { ", …" } else { "" }
+            ));
+        }
+    }
     let features = layer
         .features
         .iter()

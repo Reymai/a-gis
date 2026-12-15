@@ -418,3 +418,40 @@ fn a_crs_that_does_not_fit_the_coordinates_is_refused() {
         o.warnings
     );
 }
+
+#[test]
+fn one_placeholder_row_does_not_condemn_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("p.csv");
+    std::fs::write(&csv, "x,y\n506000,312000\n507000,313000\n0,0\n").unwrap();
+    let opts = OpenOptions {
+        crs: Some(Crs::LKS92),
+        ..Default::default()
+    };
+    let o = agis_io::open_with(&csv, &opts).unwrap();
+    assert_eq!(o.layer.crs, Some(Crs::LKS92));
+    assert!(
+        o.warnings.iter().any(|w| w.contains("1 of 3 features")),
+        "{:?}",
+        o.warnings
+    );
+
+    // The same in a file that declares its CRS: the CRS is kept.
+    let gj = dir.path().join("g.geojson");
+    std::fs::write(
+        &gj,
+        r#"{"type": "FeatureCollection", "crs": {"type": "name", "properties": {"name": "EPSG:3059"}},
+            "features": [
+              {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [506000, 312000]}},
+              {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [507000, 313000]}},
+              {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [0, 0]}}]}"#,
+    )
+    .unwrap();
+    let o = agis_io::open_with(&gj, &OpenOptions::default()).unwrap();
+    assert_eq!(o.layer.crs, Some(Crs::LKS92));
+    assert!(
+        o.warnings.iter().any(|w| w.contains("features 2")),
+        "{:?}",
+        o.warnings
+    );
+}

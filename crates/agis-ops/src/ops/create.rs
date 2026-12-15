@@ -96,9 +96,11 @@ pub(crate) fn points_from_table(p: PointsParams, ctx: &mut Ctx) -> Result<Layer>
         Some(c) => {
             let crs = Crs::epsg(c);
             agis_io::crs::info(crs)?;
-            if let Some(b) = bbox
-                && let Some(w) = agis_io::crs::check_coordinates(crs, b)?
-            {
+            let boxes: Vec<_> = geoms
+                .iter()
+                .map(|g| g.as_ref().and_then(|g| geom::bbox([g])))
+                .collect();
+            for w in agis_io::crs::check_features(crs, &boxes, "row", 1)? {
                 ctx.warn(w);
             }
             Some(crs)
@@ -247,6 +249,9 @@ pub(crate) fn grid(p: GridParams, ctx: &mut Ctx) -> Result<Layer> {
                 invalid("give `crs` with an `extent` box, for example \"crs\": 3059")
             })?;
             agis_io::crs::info(Crs::epsg(crs))?;
+            if let Some(w) = agis_io::crs::check_coordinates(Crs::epsg(crs), *b)? {
+                ctx.warn(w);
+            }
             (*b, Some(Crs::epsg(crs)), "grid".to_string(), None)
         }
     };
