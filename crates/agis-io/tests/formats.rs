@@ -642,6 +642,37 @@ fn export_to_a_crs_needs_the_crs_of_the_layer() {
 }
 
 #[test]
+fn open_and_inspect_check_geometries() {
+    use agis_core::geo_types::{MultiPolygon, polygon};
+    let bowtie = polygon![(x: 0.0, y: 0.0), (x: 2.0, y: 2.0), (x: 2.0, y: 0.0), (x: 0.0, y: 2.0)];
+    let square = polygon![(x: 0.0, y: 0.0), (x: 1.0, y: 0.0), (x: 1.0, y: 1.0), (x: 0.0, y: 1.0)];
+    let f = |g: Option<Geometry>| Feature {
+        geometry: g,
+        properties: Default::default(),
+    };
+    let layer = Layer {
+        id: "g".into(),
+        crs: Some(Crs::LKS92),
+        features: vec![
+            f(Some(Geometry::Polygon(square))),
+            f(None),
+            f(Some(Geometry::MultiPolygon(MultiPolygon(vec![])))),
+            f(Some(Geometry::Polygon(bowtie))),
+        ],
+    };
+    for answer in [agis_io::open_summary(&layer), agis_io::inspect(&layer)] {
+        let c = &answer["geometry_check"];
+        assert_eq!(c["null"], json!({"count": 1, "first": 1}), "{answer}");
+        assert_eq!(c["empty"], json!({"count": 1, "first": 2}), "{answer}");
+        assert_eq!(c["invalid"]["count"], 1, "{answer}");
+        assert_eq!(c["invalid"]["first"], 3, "{answer}");
+        assert!(c["invalid"]["reason"].is_string(), "{answer}");
+    }
+    let ok = agis_io::open_summary(&agis_io::open(&path("riga/apkaimes_lks92.shp")).unwrap());
+    assert_eq!(ok["geometry_check"]["invalid"], json!({"count": 0}));
+}
+
+#[test]
 fn a_csv_without_crs_does_not_keep_an_old_prj() {
     let src = agis_io::open(&path("riga/apkaimes_lks92.shp")).unwrap();
     let dir = tempfile::tempdir().unwrap();

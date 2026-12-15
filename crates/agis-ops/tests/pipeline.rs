@@ -1,7 +1,7 @@
 //! Pipelines: the catalog examples, sessions, error texts and limits.
 
 use agis_core::geo_types::{Geometry, Point, polygon};
-use agis_core::{Crs, Feature, Layer, Session};
+use agis_core::{Crs, Feature, Layer, Session, geom};
 use agis_ops::{Limits, RunOptions};
 use serde_json::{Map, Value, json};
 
@@ -950,6 +950,73 @@ fn measures_say_how_they_were_made_and_how_exact_they_are() {
     );
 }
 
+fn holes(s: &Session, id: &str) -> usize {
+    s.get(id)
+        .unwrap()
+        .features
+        .iter()
+        .map(|f| match f.geometry.as_ref().unwrap() {
+            Geometry::Polygon(p) => p.interiors().len(),
+            Geometry::MultiPolygon(m) => m.0.iter().map(|p| p.interiors().len()).sum(),
+            _ => 0,
+        })
+        .sum()
+}
+
+#[test]
+fn simplify_keeps_shared_borders_shared() {
+    use geo::Validation;
+    let mut s = example_session();
+    let answer = run(
+        &mut s,
+        json!({"steps": [
+            {"op": "simplify", "input": "apkaimes", "tolerance": 50, "as": "simple"},
+            {"op": "area", "input": "simple", "as": "simple_area"},
+            {"op": "dissolve", "input": "simple", "as": "simple_all"},
+            {"op": "area", "input": "simple_all", "as": "simple_all_area"},
+            {"op": "dissolve", "input": "apkaimes", "as": "all"}
+        ]}),
+    )
+    .unwrap();
+    assert_eq!(answer["layers"][0]["coverage"], true, "{answer}");
+    let before: usize = s
+        .get("apkaimes")
+        .unwrap()
+        .features
+        .iter()
+        .map(|f| geom::vertex_count(f.geometry.as_ref().unwrap()))
+        .sum();
+    let after: usize = s
+        .get("simple")
+        .unwrap()
+        .features
+        .iter()
+        .map(|f| geom::vertex_count(f.geometry.as_ref().unwrap()))
+        .sum();
+    assert!(after * 2 < before, "{before} → {after}");
+    for f in &s.get("simple").unwrap().features {
+        assert!(f.geometry.as_ref().unwrap().is_valid());
+    }
+    // No overlaps: the parts add up to their union. No gaps: the union has no new holes.
+    let parts = total(&s, "simple_area", "area_m2");
+    let union = total(&s, "simple_all_area", "area_m2");
+    assert!((parts / union - 1.0).abs() < 1e-9, "{parts} {union}");
+    assert_eq!(holes(&s, "simple_all"), holes(&s, "all"));
+
+    // Without coverage, the neighbours drift apart, and the answer says so.
+    let answer = run(
+        &mut s,
+        step(json!({"op": "simplify", "input": "apkaimes", "tolerance": 50, "coverage": false, "as": "apart"})),
+    )
+    .unwrap();
+    assert!(
+        answer["layers"][0]["warnings"]
+            .to_string()
+            .contains("drift apart"),
+        "{answer}"
+    );
+}
+
 #[test]
 fn planar_measures_name_the_scale_of_their_own_projection() {
     let mut s = example_session();
@@ -977,6 +1044,37 @@ fn planar_measures_name_the_scale_of_their_own_projection() {
         m["transformation"]["method"], "null datum shift",
         "{answer}"
     );
+}
+
+#[test]
+fn overlays_report_slivers() {
+    let mut s = Session::new();
+    let sq = |x0: f64, x1: f64| Feature {
+        geometry: Some(Geometry::Polygon(
+            polygon![(x: x0, y: 0.), (x: x1, y: 0.), (x: x1, y: 100.), (x: x0, y: 100.)],
+        )),
+        properties: Map::new(),
+    };
+    // Two squares whose shared border is off by 0.1 m: their intersection is a sliver.
+    s.insert(Layer {
+        id: "a".into(),
+        crs: Some(Crs::LKS92),
+        features: vec![sq(500_000., 500_100.)],
+    });
+    s.insert(Layer {
+        id: "b".into(),
+        crs: Some(Crs::LKS92),
+        features: vec![sq(500_099.9, 500_200.)],
+    });
+    let answer = run(
+        &mut s,
+        step(json!({"op": "intersect", "input": "a", "overlay": "b", "as": "i"})),
+    )
+    .unwrap();
+    let l = &answer["layers"][0];
+    assert_eq!(l["slivers"]["pieces"], 1, "{answer}");
+    assert!(l["warnings"].to_string().contains("sliver"), "{answer}");
+    assert_eq!(s.get("i").unwrap().features.len(), 1, "slivers are kept");
 }
 
 #[test]

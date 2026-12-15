@@ -161,6 +161,8 @@ pub(crate) struct SimplifyParams {
     tolerance: f64,
     #[serde(default = "yes")]
     preserve_topology: bool,
+    /// Keep borders shared by neighbouring polygons shared; by default when they share any.
+    coverage: Option<bool>,
 }
 
 fn yes() -> bool {
@@ -180,6 +182,45 @@ pub(crate) fn simplify(p: SimplifyParams, ctx: &mut Ctx) -> Result<Layer> {
     if let Some(w) = crate::util::mercator_units_warning(layer.crs, layer.bbox(), "tolerance", tol)?
     {
         ctx.warn(w);
+    }
+    let geoms: Vec<Option<&Geometry<f64>>> =
+        layer.features.iter().map(|f| f.geometry.as_ref()).collect();
+    let shared = crate::coverage::shares_borders(&geoms);
+    if p.coverage.unwrap_or(shared) {
+        match crate::coverage::simplify(&geoms, tol) {
+            Some((out, collapsed)) => {
+                if collapsed > 0 {
+                    ctx.warn(format!(
+                        "{collapsed} ring(s) would collapse at tolerance {tol} and were kept as \
+                         they were"
+                    ));
+                }
+                ctx.info
+                    .insert("coverage".into(), serde_json::Value::Bool(true));
+                let features = layer
+                    .features
+                    .iter()
+                    .zip(out)
+                    .map(|(f, g)| Feature {
+                        geometry: g,
+                        properties: f.properties.clone(),
+                    })
+                    .collect();
+                return Ok(layer_like(layer, features));
+            }
+            None if p.coverage == Some(true) => {
+                return Err(invalid(
+                    "`coverage` simplification needs a layer of polygons only",
+                ));
+            }
+            None => {}
+        }
+    } else if shared {
+        ctx.warn(format!(
+            "the polygons of `{}` share borders, and `coverage` is false: each is simplified on \
+             its own, so neighbours can drift apart, leaving gaps and overlaps",
+            layer.id
+        ));
     }
     let simplified = par::map(&layer.features, |_, f| {
         f.geometry.as_ref().map(|g| {

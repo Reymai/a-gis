@@ -407,6 +407,14 @@ fn run_steps(pipeline: &Value, session: &mut Session, opts: &RunOptions) -> Resu
                 .iter()
                 .map(|w| format!("input `{name}`: {w}")),
         );
+        let check = agis_io::geometry_check(&opened.layer);
+        if let Some(n) = check["invalid"]["count"].as_u64().filter(|n| *n > 0) {
+            warnings.push(format!(
+                "input `{name}`: {n} invalid geometries (the first is feature {}: {})",
+                check["invalid"]["first"],
+                check["invalid"]["reason"].as_str().unwrap_or("")
+            ));
+        }
         let id = session.insert(opened.layer);
         names.insert(name.clone(), id);
     }

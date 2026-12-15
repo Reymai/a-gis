@@ -406,3 +406,73 @@ pub(crate) fn clip(p: ClipParams, ctx: &mut Ctx) -> Result<Layer> {
     }
     Ok(layer_like(a, clipped.into_iter().flatten().collect()))
 }
+
+/// Pieces thinner than this (4πA/P², 1 for a circle) are reported as slivers.
+const SLIVER_THINNESS: f64 = 0.05;
+/// Pieces smaller than this, in m², are reported as slivers in a CRS in metres.
+const SLIVER_AREA_M2: f64 = 1.0;
+
+/// Counts the thin or tiny polygon pieces an overlay left (research 02 §7). They are kept, not
+/// removed: whether a sliver is noise or a real narrow area is for the user to decide.
+pub(crate) fn report_slivers(layer: &Layer, ctx: &mut Ctx) -> Result<()> {
+    use geo::{Area, Euclidean, Length};
+    let metres = match layer.crs {
+        Some(c) => {
+            let info = agis_io::crs::info(c)?;
+            !info.geographic && info.units == "metre" && !agis_io::crs::is_mercator(c)?
+        }
+        None => false,
+    };
+    let (mut count, mut area, mut features) = (0usize, 0.0f64, vec![]);
+    for (i, f) in layer.features.iter().enumerate() {
+        let Some(mp) = f.geometry.as_ref().and_then(as_multi_polygon) else {
+            continue;
+        };
+        let mut here = false;
+        for p in &mp.0 {
+            let a = p.unsigned_area();
+            let perimeter: f64 = std::iter::once(p.exterior())
+                .chain(p.interiors())
+                .map(|r| Euclidean.length(r))
+                .sum();
+            if perimeter <= 0.0 {
+                continue;
+            }
+            let thin = 4.0 * std::f64::consts::PI * a / (perimeter * perimeter);
+            if thin < SLIVER_THINNESS || (metres && a < SLIVER_AREA_M2) {
+                count += 1;
+                area += a;
+                here = true;
+            }
+        }
+        if here {
+            features.push(i);
+        }
+    }
+    if count == 0 {
+        return Ok(());
+    }
+    let first: Vec<String> = features.iter().take(5).map(usize::to_string).collect();
+    let more = if features.len() > 5 { ", …" } else { "" };
+    let size = if metres {
+        format!(", {:.1} m² in all", area)
+    } else {
+        String::new()
+    };
+    ctx.warn(format!(
+        "{count} sliver piece(s) (thinness 4πA/P² below {SLIVER_THINNESS}{}) in features {}{more}{size}: \
+         often the result of borders that almost but not quite match. They are kept; drop them \
+         with `area` and `filter` if they are noise",
+        if metres { " or under 1 m²" } else { "" },
+        first.join(", ")
+    ));
+    ctx.info.insert(
+        "slivers".into(),
+        serde_json::json!({
+            "pieces": count,
+            "features": features.len(),
+            "area": if metres { serde_json::json!((area * 10.0).round() / 10.0) } else { Value::Null },
+        }),
+    );
+    Ok(())
+}
