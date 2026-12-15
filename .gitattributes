@@ -1,2 +1,6 @@
 # Test data and references are compared byte for byte: never convert line endings.
 testdata/** -text
+# Fonts, maps and snapshots are compared byte for byte too.
+*.ttf binary
+*.png binary
+**/snapshots/** -text

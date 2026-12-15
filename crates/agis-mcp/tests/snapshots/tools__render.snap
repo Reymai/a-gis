@@ -1,0 +1,57 @@
+---
+source: crates/agis-mcp/tests/tools.rs
+expression: render
+---
+{
+  "width": 1200,
+  "height": 1055,
+  "crs": 3059,
+  "extent": [
+    494952.5722,
+    300527.3092,
+    520767.6311,
+    327997.8641
+  ],
+  "layers": [
+    {
+      "layer": "apkaimes_population",
+      "drawn": 58,
+      "color_by": "population",
+      "classes": [
+        {
+          "label": "72 – 828",
+          "color": "#fff4c2",
+          "count": 12
+        },
+        {
+          "label": "828 – 2605",
+          "color": "#f9b961",
+          "count": 12
+        },
+        {
+          "label": "2605 – 7421",
+          "color": "#e87536",
+          "count": 11
+        },
+        {
+          "label": "7421 – 18550",
+          "color": "#c13727",
+          "count": 12
+        },
+        {
+          "label": "18550 – 51452",
+          "color": "#7a0f1c",
+          "count": 11
+        }
+      ],
+      "labels": {
+        "field": "apkaime",
+        "placed": 54,
+        "skipped": 4
+      }
+    }
+  ],
+  "scale_bar": "2 km",
+  "png": "map.png",
+  "svg": "map.svg"
+}

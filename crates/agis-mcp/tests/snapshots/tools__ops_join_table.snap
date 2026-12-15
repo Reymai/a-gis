@@ -1,0 +1,27 @@
+---
+source: crates/agis-mcp/tests/tools.rs
+expression: ops
+---
+{
+  "op": "join_table",
+  "does": "Copies fields from a table (e.g. a CSV) by a shared key.",
+  "params": {
+    "input": "layer to work on (required)",
+    "table": "layer whose rows are joined (required)",
+    "on": "key field both have; or left_on and right_on. Keys match as text: 15 matches \"15\" but not \"15.0\" or \"015\"",
+    "fields": "table fields to copy (default all but the key)",
+    "prefix": "put before copied field names (default none)",
+    "keep_unmatched": "keep features without a row (default true)"
+  },
+  "common": {
+    "as": "name of the new layer (default: <input>_<op>)"
+  },
+  "example": {
+    "op": "join_table",
+    "input": "apkaimes",
+    "table": "indicator",
+    "on": "apkaime",
+    "as": "apkaimes_value"
+  },
+  "example_layers": "apkaimes, zones, shops, river and addresses are in LKS-92 (EPSG:3059); addresses_wgs84 is in WGS84; indicator and addresses_table are tables"
+}
