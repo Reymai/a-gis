@@ -322,7 +322,10 @@ impl Simplifier {
     }
 }
 
-fn simplify_lines(lines: Vec<(Vec<Coord<f64>>, bool)>, tolerance: f64) -> Vec<Vec<Coord<f64>>> {
+pub(crate) fn simplify_lines(
+    lines: Vec<(Vec<Coord<f64>>, bool)>,
+    tolerance: f64,
+) -> Vec<Vec<Coord<f64>>> {
     let mut segs = vec![];
     for (l, (pts, _)) in lines.iter().enumerate() {
         for (k, w) in pts.windows(2).enumerate() {

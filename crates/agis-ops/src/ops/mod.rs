@@ -162,6 +162,12 @@ pub fn execute(
         other => Err(unknown_op(other)),
     }?;
     ctx.check_count(layer.features.len(), &format!("`{op}`"))?;
+    if matches!(
+        op,
+        "intersect" | "difference" | "union" | "clip" | "dissolve"
+    ) {
+        overlay::report_slivers(&layer, &mut ctx)?;
+    }
     // An empty layer has no features to name its fields, so a misspelt field passes here and
     // only fails on data that has features.
     for name in ctx.empty.take() {

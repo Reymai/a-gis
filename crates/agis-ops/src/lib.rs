@@ -4,6 +4,7 @@
 //! `agis ops` and the MCP `ops` tool print. [`pipeline::run`] executes a chain of operations
 //! on the layers of a session.
 
+mod coverage;
 pub mod expr;
 mod index;
 pub mod ops;
@@ -94,7 +95,7 @@ pub const CATALOG: &[OpDoc] = &[
     },
     OpDoc {
         name: "simplify",
-        does: "Fewer vertices (Douglas-Peucker); by default without making rings cross, like ST_SimplifyPreserveTopology.",
+        does: "Fewer vertices (Douglas-Peucker); by default without making rings cross, like ST_SimplifyPreserveTopology. Polygons that share borders (a coverage, such as neighbourhoods) are simplified together, so the borders stay shared without gaps or overlaps.",
         params: &[
             INPUT,
             (
@@ -104,6 +105,10 @@ pub const CATALOG: &[OpDoc] = &[
             (
                 "preserve_topology",
                 "keep rings from crossing (default true)",
+            ),
+            (
+                "coverage",
+                "keep borders shared by neighbouring polygons shared (default: true when they share any)",
             ),
         ],
         example: r#"{"op": "simplify", "input": "apkaimes", "tolerance": 50, "as": "apkaimes_simple"}"#,

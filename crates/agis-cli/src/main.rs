@@ -197,7 +197,7 @@ fn run(command: Command) -> Result<Value, String> {
         }),
         Command::Open { input } => {
             let o = open(&input).map_err(e)?;
-            let mut answer = agis_io::summary(&o.layer);
+            let mut answer = agis_io::open_summary(&o.layer);
             answer["format"] = Value::from(o.format.name());
             Ok(with_warnings(answer, o.warnings))
         }

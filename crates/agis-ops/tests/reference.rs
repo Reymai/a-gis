@@ -401,7 +401,10 @@ fn op_convex_hull() {
 #[test]
 fn op_simplify_50m() {
     let mut d = Data::default().with("apkaimes", open("riga/apkaimes_lks92.shp"));
-    let out = d.run(json!({"op": "simplify", "input": "apkaimes", "tolerance": 50}));
+    // The reference is PostGIS ST_SimplifyPreserveTopology, feature by feature: without the
+    // coverage simplification that A-GIS uses by default for polygons sharing borders.
+    let out =
+        d.run(json!({"op": "simplify", "input": "apkaimes", "tolerance": 50, "coverage": false}));
     let expected = open("reference/op_simplify_50m.geojson");
     let got = by_gid(&out);
     for (gid, e) in by_gid(&expected) {

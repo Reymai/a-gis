@@ -596,10 +596,65 @@ pub fn summary(layer: &Layer) -> Value {
     )
 }
 
-/// The answer of `inspect`: the summary plus sample features and field statistics.
+/// The answer of `open`: the summary plus the geometry check.
+pub fn open_summary(layer: &Layer) -> Value {
+    let mut v = summary(layer);
+    v["geometry_check"] = geometry_check(layer);
+    v
+}
+
+/// The answer of `inspect`: the summary plus sample features, field statistics and the
+/// geometry check.
 pub fn inspect(layer: &Layer) -> Value {
-    with_crs(
+    let mut v = with_crs(
         serde_json::to_value(layer.inspect()).expect("serialisable"),
         layer,
-    )
+    );
+    v["geometry_check"] = geometry_check(layer);
+    v
+}
+
+/// Features without geometry, with an empty one, and with an invalid one (OGC rules: rings
+/// that cross themselves or each other, holes outside their shell…), with the first of each
+/// and why. Research 05 §4 and §6: validity is an acceptance check, told up front.
+pub fn geometry_check(layer: &Layer) -> Value {
+    use geo::Validation;
+    let (mut null, mut empty, mut invalid) = (vec![], vec![], vec![]);
+    let mut reason = None;
+    for (i, f) in layer.features.iter().enumerate() {
+        let Some(g) = &f.geometry else {
+            null.push(i);
+            continue;
+        };
+        if geom::vertex_count(g) == 0 {
+            empty.push(i);
+            continue;
+        }
+        if let Err(e) = g.check_validation() {
+            if reason.is_none() {
+                reason = Some(e.to_string());
+            }
+            invalid.push(i);
+        }
+    }
+    let part = |v: &[usize]| {
+        let mut o = serde_json::json!({ "count": v.len() });
+        if let Some(first) = v.first() {
+            o["first"] = Value::from(*first);
+        }
+        o
+    };
+    let mut out = serde_json::json!({
+        "null": part(&null),
+        "empty": part(&empty),
+        "invalid": part(&invalid),
+    });
+    if let Some(r) = reason {
+        out["invalid"]["reason"] = Value::from(r);
+        out["invalid"]["note"] = Value::from(
+            "overlays and buffers repair invalid polygons (and say so); filter them out or \
+             check the source if the repair is not wanted",
+        );
+    }
+    out
 }
