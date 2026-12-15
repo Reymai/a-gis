@@ -358,19 +358,35 @@ pub(crate) fn check_number(name: &str, v: f64, min: f64, max: f64) -> Result<f64
     Ok(v)
 }
 
-/// A measured length, distance or area as a JSON number, rounded to 4
-/// decimals (0.1 mm, like coordinates on write). The rounding also hides
-/// last-bit differences between the maths libraries of different systems
-/// (`hypot`, trigonometry), so the same input gives the same output
-/// everywhere.
 /// What the decimals of a measure mean, told with every measure (research 03 §5.1).
 pub(crate) const MEASURE_ACCURACY: &str = "values keep 4 decimals so that every platform gives \
     the same numbers, not because they are that exact: their accuracy is that of the input \
     geometries (typically centimetres to metres for positions; for an area, about perimeter × \
     position error). Round them when reporting";
 
+/// A measured length, distance or area as a JSON number, rounded to 4
+/// decimals (0.1 mm, like coordinates on write). The rounding also hides
+/// last-bit differences between the maths libraries of different systems
+/// (`hypot`, trigonometry), so the same input gives the same output
+/// everywhere.
 pub(crate) fn measure_value(v: Option<f64>) -> Value {
     v.map(|x| (x * 1e4).round() / 1e4)
         .and_then(serde_json::Number::from_f64)
         .map_or(Value::Null, Value::Number)
+}
+
+/// How a planar measure was made, with the scale error of the projection where A-GIS knows it.
+pub(crate) fn planar_method(crs: Crs, what: &str) -> String {
+    let scale = if [3059, 10306].contains(&crs.epsg) {
+        "in Latvia TM within about ±0.1 % (−0.04 % for lengths and −0.08 % for areas at Riga)"
+            .to_string()
+    } else if crs.epsg == 3035 {
+        "none for areas: EPSG:3035 is equal-area".to_string()
+    } else {
+        "up to about 0.04 % in a UTM zone, more far from the central meridian".to_string()
+    };
+    format!(
+        "planar, in {crs}: grid {what}, which differs from the ellipsoidal value by the scale \
+         of the projection ({scale}); pass \"geodesic\": true to measure on the ellipsoid"
+    )
 }

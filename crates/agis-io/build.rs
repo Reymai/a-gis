@@ -23,11 +23,16 @@ fn main() {
         ("proj4rs", "AGIS_PROJ4RS_VERSION"),
         ("crs-definitions", "AGIS_CRS_DEFINITIONS_VERSION"),
     ] {
+        // Line by line, so that a CRLF checkout (Windows) reads the same. Without a Cargo.lock
+        // (a published crate built elsewhere) the versions are "unknown".
         let version = lock
             .split("[[package]]")
-            .find(|p| p.contains(&format!("name = \"{name}\"\n")))
-            .and_then(|p| p.split("version = \"").nth(1))
-            .and_then(|v| v.split('"').next())
+            .find(|p| p.lines().any(|l| l.trim() == format!("name = \"{name}\"")))
+            .and_then(|p| {
+                p.lines()
+                    .find_map(|l| l.trim().strip_prefix("version = \""))
+                    .and_then(|v| v.strip_suffix('"'))
+            })
             .unwrap_or("unknown");
         println!("cargo::rustc-env={var}={version}");
     }

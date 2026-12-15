@@ -1018,6 +1018,35 @@ fn simplify_keeps_shared_borders_shared() {
 }
 
 #[test]
+fn planar_measures_name_the_scale_of_their_own_projection() {
+    let mut s = example_session();
+    let mut utm = agis_io::reproject(s.get("apkaimes").unwrap(), Crs::epsg(32635)).unwrap();
+    utm.id = "utm".into();
+    s.insert(utm);
+    let answer = run(
+        &mut s,
+        step(json!({"op": "length", "input": "utm", "as": "l"})),
+    )
+    .unwrap();
+    let m = answer["layers"][0]["measure"]["method"].as_str().unwrap();
+    assert!(m.contains("UTM") && !m.contains("Riga"), "{m}");
+    let answer = run(
+        &mut s,
+        step(json!({"op": "length", "input": "apkaimes", "geodesic": true, "as": "lg"})),
+    )
+    .unwrap();
+    let m = &answer["layers"][0]["measure"];
+    assert!(
+        m["method"].as_str().unwrap().starts_with("geodesic"),
+        "{answer}"
+    );
+    assert_eq!(
+        m["transformation"]["method"], "null datum shift",
+        "{answer}"
+    );
+}
+
+#[test]
 fn overlays_report_slivers() {
     let mut s = Session::new();
     let sq = |x0: f64, x1: f64| Feature {
@@ -1046,4 +1075,27 @@ fn overlays_report_slivers() {
     assert_eq!(l["slivers"]["pieces"], 1, "{answer}");
     assert!(l["warnings"].to_string().contains("sliver"), "{answer}");
     assert_eq!(s.get("i").unwrap().features.len(), 1, "slivers are kept");
+}
+
+#[test]
+fn a_shapefile_and_a_csv_of_one_name_are_refused_up_front() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = example_session();
+    let opts = RunOptions {
+        files: Some(agis_ops::FileAccess {
+            base_dir: dir.path().to_path_buf(),
+            read: Default::default(),
+            write: Default::default(),
+        }),
+        ..Default::default()
+    };
+    let e = agis_ops::run(
+        &json!({"outputs": {"apkaimes": "x.shp", "shops": "x.csv"}, "steps": [{"op": "bbox", "input": "shops"}]}),
+        &mut s,
+        &opts,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("x.prj"), "{e}");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }

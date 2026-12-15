@@ -321,7 +321,7 @@ pub(crate) fn convex_hull(p: HullParams, ctx: &mut Ctx) -> Result<Layer> {
 pub(crate) struct MeasureParams {
     input: String,
     field: Option<String>,
-    /// Measure on the WGS84 ellipsoid even in a projected CRS (ground rather than grid values).
+    /// Measure on the WGS84 ellipsoid even in a projected CRS (ellipsoidal rather than grid values).
     #[serde(default)]
     geodesic: bool,
 }
@@ -412,7 +412,7 @@ fn measure(
 ) -> Result<Layer> {
     let layer = ctx.layer(&p.input)?;
     let mut m = metric(layer)?;
-    // Ground values asked for in a projected CRS: measured like Mercator, through WGS84.
+    // Ellipsoidal values asked for in a projected CRS: measured like Mercator, through WGS84.
     let ground = p.geodesic && matches!(m, Metric::Planar(_));
     if ground {
         m = Metric::Mercator;
@@ -442,18 +442,22 @@ fn measure(
     let in_degrees;
     let crs = crate::util::crs_of(layer)?;
     let method = if m.on_ellipsoid() {
-        format!("geodesic, on the WGS84 ellipsoid (the geometries in {crs} taken to WGS84)")
-    } else {
         format!(
-            "planar, in {crs}: grid values, which differ from the ground by the scale of the \
-             projection (in LKS-92 / Latvia TM within about ±0.1 %, −0.08 % for areas at Riga); \
-             pass \"geodesic\": true for ground values"
+            "geodesic: on the WGS84 ellipsoid, between the vertices (the geometries in {crs} \
+             taken to WGS84)"
         )
+    } else {
+        crate::util::planar_method(crs, what)
     };
-    ctx.info.insert(
-        "measure".into(),
-        serde_json::json!({ "method": method, "accuracy": crate::util::MEASURE_ACCURACY }),
-    );
+    let mut info =
+        serde_json::json!({ "method": method, "accuracy": crate::util::MEASURE_ACCURACY });
+    if matches!(m, Metric::Mercator) {
+        // Measured through WGS84: how the vertices got there.
+        info["transformation"] =
+            serde_json::to_value(agis_io::crs::transformation(crs, agis_core::Crs::WGS84)?)
+                .expect("serialisable");
+    }
+    ctx.info.insert("measure".into(), info);
     let measured = if ground {
         in_degrees = agis_io::reproject(layer, agis_core::Crs::WGS84)?;
         &in_degrees
