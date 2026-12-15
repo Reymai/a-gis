@@ -37,6 +37,16 @@ fn crs_name(code: u16) -> Option<&'static str> {
 
 include!("crs_extra.rs");
 
+/// The libraries that define and transform coordinates, with their versions: they ship no
+/// grids and change only with an A-GIS release.
+pub const ENGINE: &str = concat!(
+    "proj4rs ",
+    env!("AGIS_PROJ4RS_VERSION"),
+    ", crs-definitions ",
+    env!("AGIS_CRS_DEFINITIONS_VERSION"),
+    " (plus LKS-2020), no grid files"
+);
+
 /// An EPSG code of the built-in set and its proj4 string.
 pub(crate) struct Def {
     pub code: u16,
