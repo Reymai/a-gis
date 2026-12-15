@@ -104,8 +104,18 @@ pub fn check_coordinates(crs: Crs, bbox: [f64; 4]) -> Result<Option<String>> {
     let span = format!("x {x0:.6}…{x1:.6}, y {y0:.6}…{y1:.6}");
     let wrong = |why: String| Error::Invalid(format!("the coordinates ({span}) {why}"));
     if is_geographic(crs)? {
-        if geom::looks_geographic(Some(bbox)) {
+        // A little slack for round-off from reprojection (180.000000001).
+        const EPS: f64 = 1e-6;
+        let lat_ok = y0 >= -90.0 - EPS && y1 <= 90.0 + EPS;
+        if lat_ok && x0 >= -180.0 - EPS && x1 <= 180.0 + EPS {
             return Ok(None);
+        }
+        if lat_ok && x0 >= -180.0 - EPS && x1 <= 360.0 + EPS {
+            return Ok(Some(format!(
+                "the coordinates ({span}) have longitudes above 180°: degrees in the 0…360 \
+                 convention, or data that crosses the antimeridian. A-GIS works in −180…180, so \
+                 operations across 180° may give wrong results"
+            )));
         }
         return Err(wrong(format!(
             "are not degrees, so they cannot be in {crs}, where longitude is −180…180 and \
@@ -118,6 +128,13 @@ pub fn check_coordinates(crs: Crs, bbox: [f64; 4]) -> Result<Option<String>> {
     {
         if x0 >= *ex0 && x1 <= *ex1 && y0 >= *ey0 && y1 <= *ey1 {
             return Ok(None);
+        }
+        // Data that only partly leaves the area (Baltic-wide, offshore) can be right.
+        if x0 <= *ex1 && x1 >= *ex0 && y0 <= *ey1 && y1 >= *ey0 {
+            return Ok(Some(format!(
+                "the coordinates ({span}) extend beyond the area of EPSG:{code} ({name}), \
+                 {area}; that is fine for data reaching past Latvia, otherwise check the CRS"
+            )));
         }
         let hint = if geom::looks_geographic(Some(bbox)) {
             "They look like longitude/latitude in degrees: pass 4326 (WGS84)".to_string()
@@ -132,7 +149,7 @@ pub fn check_coordinates(crs: Crs, bbox: [f64; 4]) -> Result<Option<String>> {
             }
         };
         return Err(wrong(format!(
-            "are outside the area of EPSG:{code} ({name}), {area}. {hint}"
+            "are entirely outside the area of EPSG:{code} ({name}), {area}. {hint}"
         )));
     }
     if geom::looks_geographic(Some(bbox)) && (x1 - x0).max(y1 - y0) < 360.0 {
@@ -541,6 +558,25 @@ mod tests {
             check_coordinates(Crs::WGS84, [56.9, 24.0, 57.1, 24.3]).unwrap(),
             None
         );
+        // Degrees declared as TM Baltic93.
+        let e = check_coordinates(Crs::epsg(25884), deg)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("pass 4326"), "{e}");
+        // Baltic-wide data in LKS-92 that only partly leaves Latvia: a warning.
+        let w = check_coordinates(Crs::LKS92, [300_000.0, -50_000.0, 600_000.0, 400_000.0])
+            .unwrap()
+            .unwrap();
+        assert!(w.contains("extend beyond"), "{w}");
+        // Round-off past 180° is fine; 0…360 longitudes are a warning.
+        assert_eq!(
+            check_coordinates(Crs::WGS84, [170.0, -10.0, 180.000_000_001, 10.0]).unwrap(),
+            None
+        );
+        let w = check_coordinates(Crs::WGS84, [0.0, -60.0, 359.5, 60.0])
+            .unwrap()
+            .unwrap();
+        assert!(w.contains("0…360"), "{w}");
         // A projected CRS A-GIS has no area for: degrees are a warning, not an error.
         let w = check_coordinates(Crs::epsg(32635), deg).unwrap().unwrap();
         assert!(w.contains("look like longitude/latitude"), "{w}");

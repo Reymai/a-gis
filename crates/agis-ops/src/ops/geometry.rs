@@ -169,6 +169,10 @@ pub(crate) fn simplify(p: SimplifyParams, ctx: &mut Ctx) -> Result<Layer> {
             layer.id
         ));
     }
+    if let Some(w) = crate::util::mercator_units_warning(layer.crs, layer.bbox(), "tolerance", tol)?
+    {
+        ctx.warn(w);
+    }
     let simplified = par::map(&layer.features, |_, f| {
         f.geometry.as_ref().map(|g| {
             if p.preserve_topology {
@@ -281,6 +285,13 @@ enum Metric {
     Mercator,
 }
 
+impl Metric {
+    /// Measured on the ellipsoid rather than in the plane of the CRS.
+    fn on_ellipsoid(&self) -> bool {
+        matches!(self, Metric::Geodesic | Metric::Mercator)
+    }
+}
+
 fn metric(layer: &Layer) -> Result<Metric> {
     let crs = crate::util::crs_of(layer)?;
     let info = agis_io::crs::info(crs)?;
@@ -296,8 +307,8 @@ fn metric(layer: &Layer) -> Result<Metric> {
 fn ring_length(l: &LineString<f64>, m: &Metric) -> f64 {
     l.0.windows(2)
         .map(|w| match m {
-            Metric::Planar(_) => (w[1].x - w[0].x).hypot(w[1].y - w[0].y),
-            Metric::Geodesic | Metric::Mercator => Geodesic.distance(Point(w[0]), Point(w[1])),
+            _ if m.on_ellipsoid() => Geodesic.distance(Point(w[0]), Point(w[1])),
+            _ => (w[1].x - w[0].x).hypot(w[1].y - w[0].y),
         })
         .sum()
 }
@@ -328,14 +339,12 @@ fn area_of(g: &Geometry<f64>, m: &Metric) -> f64 {
     use geo::orient::{Direction, Orient};
     match g {
         Geometry::GeometryCollection(c) => c.0.iter().map(|g| area_of(g, m)).sum(),
-        g => match (as_multi_polygon(g), m) {
-            (Some(mp), Metric::Planar(_)) => mp.unsigned_area(),
+        g => match as_multi_polygon(g) {
             // The geodesic area assumes counter-clockwise exteriors and clockwise holes: a
             // clockwise exterior (as in Shapefiles) would be measured as the rest of the Earth.
-            (Some(mp), Metric::Geodesic | Metric::Mercator) => {
-                mp.orient(Direction::Default).geodesic_area_unsigned()
-            }
-            (None, _) => 0.0,
+            Some(mp) if m.on_ellipsoid() => mp.orient(Direction::Default).geodesic_area_unsigned(),
+            Some(mp) => mp.unsigned_area(),
+            None => 0.0,
         },
     }
 }

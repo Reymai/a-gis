@@ -257,6 +257,9 @@ pub(crate) fn grid(p: GridParams, ctx: &mut Ctx) -> Result<Layer> {
             "the grid is in {c}, so `size` {size} is in degrees"
         ));
     }
+    if let Some(w) = crate::util::mercator_units_warning(crs, Some(extent), "size", size)? {
+        ctx.warn(w);
+    }
     let [x0, y0, x1, y1] = extent;
     let (w, h) = ((x1 - x0).max(0.0), (y1 - y0).max(0.0));
     let hex_h = 2.0 * size / 3f64.sqrt();

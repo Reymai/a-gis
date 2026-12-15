@@ -687,3 +687,72 @@ fn points_from_table_checks_the_crs_against_the_numbers() {
         "{answer}"
     );
 }
+
+#[test]
+fn a_clockwise_multipolygon_measures_each_part() {
+    use agis_core::geo_types::MultiPolygon;
+    let mut s = Session::new();
+    let cw =
+        |x: f64| polygon![(x: x, y: 0.), (x: x, y: 1.), (x: x + 1., y: 1.), (x: x + 1., y: 0.)];
+    s.insert(Layer {
+        id: "two".into(),
+        crs: Some(Crs::WGS84),
+        features: vec![Feature {
+            geometry: Some(Geometry::MultiPolygon(MultiPolygon(vec![cw(0.), cw(10.)]))),
+            properties: Map::new(),
+        }],
+    });
+    run(
+        &mut s,
+        step(json!({"op": "area", "input": "two", "as": "a"})),
+    )
+    .unwrap();
+    let a = total(&s, "a", "area_m2") / 1e6;
+    assert!((a - 2.0 * 12_308.8).abs() < 2.0, "{a}");
+}
+
+#[test]
+fn mercator_layers_outside_latvia_get_a_utm_suggestion() {
+    let mut s = Session::new();
+    let berlin = Layer {
+        id: "berlin".into(),
+        crs: Some(Crs::WGS84),
+        features: vec![Feature {
+            geometry: Some(Geometry::Point(Point::new(13.4, 52.5))),
+            properties: Map::new(),
+        }],
+    };
+    let mut merc = agis_io::reproject(&berlin, Crs::epsg(3857)).unwrap();
+    merc.id = "berlin".into();
+    s.insert(merc);
+    let e = err(
+        &mut s,
+        step(json!({"op": "buffer", "input": "berlin", "distance": 100, "as": "b"})),
+    );
+    assert!(e.contains("32633") && !e.contains("3059"), "{e}");
+}
+
+#[test]
+fn grid_and_simplify_warn_about_mercator_units() {
+    let mut s = example_session();
+    let mut merc = agis_io::reproject(s.get("apkaimes").unwrap(), Crs::epsg(3857)).unwrap();
+    merc.id = "merc".into();
+    s.insert(merc);
+    let answer = run(
+        &mut s,
+        step(json!({"op": "simplify", "input": "merc", "tolerance": 10, "as": "m"})),
+    )
+    .unwrap();
+    let w = answer["layers"][0]["warnings"].to_string();
+    assert!(
+        w.contains("Mercator") && w.contains("about 5 on the ground"),
+        "{w}"
+    );
+    let answer = run(
+        &mut s,
+        step(json!({"op": "grid", "extent": "merc", "size": 1000, "as": "g"})),
+    )
+    .unwrap();
+    let w = answer["layers"][0]["warnings"].to_string();
+    assert!(w.contains("Mercator") && w.contains("`size` 1000"), "{w}");
+}

@@ -81,6 +81,35 @@ pub(crate) fn require_projected(layer: &Layer, param: &str) -> Result<()> {
     )))
 }
 
+/// A warning that `value` of `param` is in Mercator units when `crs` is a Mercator
+/// projection: on the ground it is shorter by cos(latitude) at the middle of `bbox`.
+pub(crate) fn mercator_units_warning(
+    crs: Option<Crs>,
+    bbox: Option<[f64; 4]>,
+    param: &str,
+    value: f64,
+) -> Result<Option<String>> {
+    let Some(c) = crs else { return Ok(None) };
+    if !agis_io::crs::is_mercator(c)? {
+        return Ok(None);
+    }
+    let ground = bbox.map(|[_, y0, _, y1]| {
+        // Latitude of the middle on the Web Mercator sphere.
+        let lat = ((y0 + y1) / 2.0 / 6_378_137.0).sinh().atan();
+        format!(
+            ", about {:.0} on the ground at {:.0}°",
+            value * lat.cos(),
+            lat.to_degrees()
+        )
+    });
+    Ok(Some(format!(
+        "{c} is a Mercator projection whose metres are stretched by 1/cos(latitude), so \
+         `{param}` {value} is {value} Mercator metres{}; reproject to a CRS in metres (3059 \
+         for Latvia) for ground units",
+        ground.unwrap_or_default()
+    )))
+}
+
 fn in_latvia(b: &[f64; 4]) -> bool {
     b[0] >= 20.0 && b[2] <= 29.0 && b[1] >= 55.0 && b[3] <= 58.5
 }

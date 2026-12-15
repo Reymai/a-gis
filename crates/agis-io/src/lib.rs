@@ -240,7 +240,8 @@ pub fn open_with(path: &Path, opts: &OpenOptions) -> Result<Opened> {
             Err(e) if opts.crs.is_some() => return Err(e),
             Err(e) => {
                 warnings.push(format!(
-                    "the file says {crs}, but {e}; the layer is left without a CRS"
+                    "the file says {crs}, but {e}; the layer is left without a CRS (open it again \
+                     with `crs`, or --source-crs in the CLI, set to the CRS they are in)"
                 ));
                 layer.crs = None;
             }
