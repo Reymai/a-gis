@@ -1,6 +1,7 @@
 //! Builds the CRS tables of `src/crs.rs` from `crs-definitions`:
 //!
-//! - `crs_names.rs`: every EPSG code of the built-in set (with `src/crs_extra.rs`) with its name, sorted by code;
+//! - `crs_names.rs`: every EPSG code of the built-in set (with `src/crs_extra.rs`) with its name
+//!   and the name of its datum, sorted by code;
 //! - `crs_wkt.deflate`: `code<TAB>wkt` lines, compressed. The WKT strings are 4 MB as plain
 //!   text and only needed to write `.prj` files, so they are inflated on first use.
 //!
@@ -14,7 +15,7 @@ fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=src/crs_extra.rs");
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("set by cargo"));
-    let mut names = String::from("pub(crate) static CRS_NAMES: &[(u16, &str)] = &[\n");
+    let mut names = String::from("pub(crate) static CRS_NAMES: &[(u16, &str, &str)] = &[\n");
     let mut wkt = String::new();
     for code in 1..=u16::MAX {
         let def_wkt = match crs_definitions::from_code(code) {
@@ -30,7 +31,13 @@ fn main() {
             .unwrap_or("unnamed")
             .replace('\\', "\\\\")
             .replace('"', "\\\"");
-        names.push_str(&format!("({code}, \"{name}\"),\n"));
+        // The datum name, so that comparing datums needs no WKT at run time.
+        let datum = def_wkt
+            .split_once("DATUM[\"")
+            .and_then(|(_, rest)| rest.split('"').next())
+            .unwrap_or("")
+            .replace('\\', "\\\\");
+        names.push_str(&format!("({code}, \"{name}\", \"{datum}\"),\n"));
         assert!(!def_wkt.contains('\n'), "EPSG:{code}: WKT on one line");
         wkt.push_str(&format!("{code}\t{def_wkt}\n"));
     }

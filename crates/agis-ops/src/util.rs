@@ -118,20 +118,29 @@ fn in_latvia(b: &[f64; 4]) -> bool {
 pub(crate) fn align<'a>(
     base: &Layer,
     other: &'a Layer,
-    warnings: &mut Vec<String>,
+    ctx: &mut crate::ops::Ctx,
 ) -> Result<Cow<'a, Layer>> {
     let to = crs_of(base)?;
     let from = crs_of(other)?;
     if from == to {
         return Ok(Cow::Borrowed(other));
     }
-    warnings.push(format!(
+    ctx.warnings.push(format!(
         "layer `{}` is in {from} and was reprojected to {to}, the CRS of `{}`, for this step",
         other.id, base.id
     ));
-    warnings.extend(agis_io::crs::shift_warning(&agis_io::crs::transformation(
-        from, to,
-    )?));
+    for c in [from, to] {
+        ctx.warnings.extend(agis_io::crs::datum_warning(c));
+    }
+    let t = agis_io::crs::transformation(from, to)?;
+    ctx.warnings.extend(agis_io::crs::shift_warning(&t));
+    let entry = serde_json::json!({ "layer": other.id, "transformation": t });
+    match ctx.info.get_mut("aligned") {
+        Some(Value::Array(a)) => a.push(entry),
+        _ => {
+            ctx.info.insert("aligned".into(), Value::Array(vec![entry]));
+        }
+    }
     agis_io::reproject(other, to).map(Cow::Owned)
 }
 

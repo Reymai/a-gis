@@ -417,10 +417,11 @@ fn run_steps(pipeline: &Value, session: &mut Session, opts: &RunOptions) -> Resu
         let id = session.insert(layer);
         names.insert(name.clone(), id.clone());
         let obj = summary.as_object_mut().expect("summary is an object");
+        // The step's own fields first, so that they cannot replace `id`, `step` or `op`.
+        obj.extend(out.info);
         obj.insert("id".into(), Value::from(id));
         obj.insert("step".into(), Value::from(n));
         obj.insert("op".into(), Value::from(op));
-        obj.extend(out.info);
         if !out.warnings.is_empty() {
             let mut all: Vec<Value> = out.warnings.into_iter().map(Value::from).collect();
             if let Some(Value::Array(w)) = obj.remove("warnings") {

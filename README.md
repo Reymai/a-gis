@@ -19,8 +19,9 @@ agis export points.csv --x E --y N --source-crs 3059 -o points.shp
 Every command prints one JSON document. `open` and `inspect` never print the layer itself, only a
 summary that stays under about 2 000 tokens. Warnings say when a CRS was assumed, when a datum shift
 is approximate, when coordinates look swapped or are 0,0 placeholders, or when field names were
-shortened for a Shapefile. Every reprojection reports its `transformation` (method and accuracy in
-metres). Errors say how to fix them.
+shortened for a Shapefile. Every reprojection (`reproject`, `export` with a CRS, and steps that
+bring a second layer into the CRS of the first, under `aligned`) reports its `transformation`:
+the method and its accuracy in metres, or null when unknown. Errors say how to fix them.
 
 The built-in EPSG set includes LKS-2020 (EPSG:10305/10306, in force in Latvia since 1 October 2026).
 Between LKS-92 and LKS-2020 A-GIS applies a null shift and says so: the two differ by about

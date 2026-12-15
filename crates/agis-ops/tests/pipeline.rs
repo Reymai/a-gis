@@ -895,4 +895,7 @@ fn mixing_lks_92_and_lks_2020_is_never_silent() {
         w.contains("reprojected") && w.contains("0.07–0.15 m"),
         "{w}"
     );
+    let aligned = &answer["layers"][0]["aligned"][0];
+    assert_eq!(aligned["layer"], "zones_2020", "{answer}");
+    assert_eq!(aligned["transformation"]["accuracy_m"], 0.15, "{answer}");
 }
