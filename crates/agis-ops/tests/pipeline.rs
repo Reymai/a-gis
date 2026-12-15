@@ -549,3 +549,141 @@ fn row_limits_apply_while_matching() {
     .to_string();
     assert!(e.contains("more than the limit of 1000"), "{e}");
 }
+
+fn total(s: &Session, id: &str, field: &str) -> f64 {
+    s.get(id)
+        .unwrap()
+        .features
+        .iter()
+        .map(|f| f.properties[field].as_f64().unwrap())
+        .sum()
+}
+
+#[test]
+fn geodesic_area_does_not_depend_on_ring_orientation() {
+    let mut s = Session::new();
+    // A clockwise exterior with a counter-clockwise hole, as Shapefiles store them.
+    let cw = polygon!(
+        exterior: [(x: 0., y: 0.), (x: 0., y: 1.), (x: 1., y: 1.), (x: 1., y: 0.)],
+        interiors: [[(x: 0.25, y: 0.25), (x: 0.75, y: 0.25), (x: 0.75, y: 0.75), (x: 0.25, y: 0.75)]],
+    );
+    s.insert(Layer {
+        id: "cw".into(),
+        crs: Some(Crs::WGS84),
+        features: vec![Feature {
+            geometry: Some(Geometry::Polygon(cw)),
+            properties: Map::new(),
+        }],
+    });
+    run(
+        &mut s,
+        step(json!({"op": "area", "input": "cw", "as": "a"})),
+    )
+    .unwrap();
+    // 12 308.8 km² for the cell less about a quarter of it for the hole.
+    let a = total(&s, "a", "area_m2") / 1e6;
+    assert!((a - 12_308.8 * 0.75).abs() < 5.0, "{a}");
+}
+
+#[test]
+fn riga_neighbourhoods_have_one_area_in_every_crs() {
+    // The Shapefile has clockwise rings; in degrees they used to measure as the Earth
+    // minus the polygon.
+    let mut s = Session::new();
+    s.insert(open("riga/apkaimes_lks92.shp", "lks"));
+    for (id, code) in [("wgs", 4326), ("merc", 3857)] {
+        let mut l =
+            agis_io::reproject(&open("riga/apkaimes_lks92.shp", id), Crs::epsg(code)).unwrap();
+        l.id = id.into();
+        s.insert(l);
+    }
+    let mut areas = vec![];
+    for id in ["lks", "wgs", "merc"] {
+        let answer = run(
+            &mut s,
+            step(json!({"op": "area", "input": id, "as": format!("{id}_a")})),
+        )
+        .unwrap();
+        if id == "merc" {
+            assert!(
+                answer["layers"][0]["warnings"]
+                    .to_string()
+                    .contains("Mercator"),
+                "{answer}"
+            );
+        }
+        areas.push(total(&s, &format!("{id}_a"), "area_m2"));
+    }
+    // About 304 km²; the planar LKS-92 area and the geodesic one differ by under 0.1 %.
+    assert!((areas[0] / 1e6 - 303.75).abs() < 0.1, "{areas:?}");
+    for a in &areas[1..] {
+        assert!((a / areas[0] - 1.0).abs() < 1e-3, "{areas:?}");
+    }
+    // The Mercator answer keeps the Mercator geometries.
+    assert_eq!(s.get("merc_a").unwrap().crs, Some(Crs::epsg(3857)));
+}
+
+#[test]
+fn mercator_lengths_are_ground_metres() {
+    let mut s = example_session();
+    let mut merc = agis_io::reproject(s.get("river").unwrap(), Crs::epsg(3857)).unwrap();
+    merc.id = "river_merc".into();
+    s.insert(merc);
+    for id in ["river", "river_merc"] {
+        run(
+            &mut s,
+            step(json!({"op": "length", "input": id, "as": format!("{id}_len")})),
+        )
+        .unwrap();
+    }
+    let (lks, merc) = (
+        total(&s, "river_len", "length_m"),
+        total(&s, "river_merc_len", "length_m"),
+    );
+    assert!((merc / lks - 1.0).abs() < 1e-3, "{lks} {merc}");
+}
+
+#[test]
+fn buffer_and_distance_refuse_mercator_metres() {
+    let mut s = example_session();
+    for id in ["shops", "river"] {
+        let mut l = agis_io::reproject(s.get(id).unwrap(), Crs::epsg(3857)).unwrap();
+        l.id = format!("{id}_merc");
+        s.insert(l);
+    }
+    let e = err(
+        &mut s,
+        step(json!({"op": "buffer", "input": "shops_merc", "distance": 100, "as": "b"})),
+    );
+    assert!(e.contains("Mercator") && e.contains("reproject"), "{e}");
+    let e = err(
+        &mut s,
+        step(json!({"op": "distance", "input": "shops_merc", "target": "river_merc", "as": "d"})),
+    );
+    assert!(e.contains("Mercator"), "{e}");
+}
+
+#[test]
+fn points_from_table_checks_the_crs_against_the_numbers() {
+    let mut s = example_session();
+    // lon/lat in degrees declared as LKS-92 metres.
+    let e = err(
+        &mut s,
+        step(
+            json!({"op": "points_from_table", "input": "addresses_table", "x": "lon", "y": "lat", "crs": 3059, "as": "p"}),
+        ),
+    );
+    assert!(e.contains("pass 4326"), "{e}");
+    // A projected CRS A-GIS has no area for gets a warning.
+    let answer = run(
+        &mut s,
+        step(json!({"op": "points_from_table", "input": "addresses_table", "x": "lon", "y": "lat", "crs": 32635, "as": "p"})),
+    )
+    .unwrap();
+    assert!(
+        answer["layers"][0]["warnings"]
+            .to_string()
+            .contains("look like longitude/latitude"),
+        "{answer}"
+    );
+}

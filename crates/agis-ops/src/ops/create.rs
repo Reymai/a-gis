@@ -96,6 +96,11 @@ pub(crate) fn points_from_table(p: PointsParams, ctx: &mut Ctx) -> Result<Layer>
         Some(c) => {
             let crs = Crs::epsg(c);
             agis_io::crs::info(crs)?;
+            if let Some(b) = bbox
+                && let Some(w) = agis_io::crs::check_coordinates(crs, b)?
+            {
+                ctx.warn(w);
+            }
             Some(crs)
         }
         None if bbox.is_none() => None,

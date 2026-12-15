@@ -231,6 +231,21 @@ pub fn open_with(path: &Path, opts: &OpenOptions) -> Result<Opened> {
         warnings.push(format!("{e}; the layer is left without a CRS"));
         layer.crs = None;
     }
+    // The coordinates must fit the CRS: a CRS assigned to the wrong numbers gives wrong
+    // answers later without any error.
+    if let (Some(crs), Some(b)) = (layer.crs, bbox) {
+        match crs::check_coordinates(crs, b) {
+            Ok(None) => {}
+            Ok(Some(w)) => warnings.push(w),
+            Err(e) if opts.crs.is_some() => return Err(e),
+            Err(e) => {
+                warnings.push(format!(
+                    "the file says {crs}, but {e}; the layer is left without a CRS"
+                ));
+                layer.crs = None;
+            }
+        }
+    }
     Ok(Opened {
         layer,
         format,

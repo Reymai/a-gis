@@ -68,6 +68,100 @@ pub fn is_geographic(crs: Crs) -> Result<bool> {
     Ok(is_geographic_proj4(definition(crs)?.proj4))
 }
 
+/// True for Mercator projections such as Web Mercator (3857) and World Mercator (3395).
+/// Their metres are only metres at the equator: lengths are 1/cos(latitude) times too long and
+/// areas 1/cos²(latitude) times too large (×1.83 and ×3.36 at Riga), so nothing is measured in
+/// them directly.
+pub fn is_mercator(crs: Crs) -> Result<bool> {
+    Ok(proj4_param(definition(crs)?.proj4, "proj").is_some_and(|p| p == "merc"))
+}
+
+/// Where the coordinates of some codes can be, with a margin around the EPSG area of use:
+/// (code, name, [min_x, min_y, max_x, max_y], the area of use in words).
+const KNOWN_EXTENTS: &[(u32, &str, [f64; 4], &str)] = &[
+    (
+        3059,
+        "LKS-92 / Latvia TM",
+        [100_000.0, 100_000.0, 860_000.0, 520_000.0],
+        "E ≈ 200–761 km, N ≈ 170–440 km (false northing −6 000 000 m)",
+    ),
+    (
+        25884,
+        "ETRS89 / TM Baltic93",
+        [-300_000.0, 5_900_000.0, 1_300_000.0, 6_800_000.0],
+        "E ≈ 0–1 100 km, N ≈ 6 000–6 700 km",
+    ),
+];
+
+/// Checks that coordinates spanning `bbox` can be in `crs`.
+///
+/// - `Err`: they cannot (degrees out of range, or far outside the area of use of a code A-GIS
+///   knows): the CRS is wrong, and using it would give wrong answers without any error.
+/// - `Ok(Some(warning))`: they probably are not (a projected CRS with coordinates that look
+///   like degrees, or that do not map back onto the Earth).
+pub fn check_coordinates(crs: Crs, bbox: [f64; 4]) -> Result<Option<String>> {
+    let [x0, y0, x1, y1] = bbox;
+    let span = format!("x {x0:.6}…{x1:.6}, y {y0:.6}…{y1:.6}");
+    let wrong = |why: String| Error::Invalid(format!("the coordinates ({span}) {why}"));
+    if is_geographic(crs)? {
+        if geom::looks_geographic(Some(bbox)) {
+            return Ok(None);
+        }
+        return Err(wrong(format!(
+            "are not degrees, so they cannot be in {crs}, where longitude is −180…180 and \
+             latitude −90…90. They look projected: pass the CRS they are in (for Latvian data \
+             in metres usually 3059, LKS-92 / Latvia TM), not {crs}"
+        )));
+    }
+    if let Some((code, name, [ex0, ey0, ex1, ey1], area)) =
+        KNOWN_EXTENTS.iter().find(|(c, ..)| *c == crs.epsg)
+    {
+        if x0 >= *ex0 && x1 <= *ex1 && y0 >= *ey0 && y1 <= *ey1 {
+            return Ok(None);
+        }
+        let hint = if geom::looks_geographic(Some(bbox)) {
+            "They look like longitude/latitude in degrees: pass 4326 (WGS84)".to_string()
+        } else {
+            match KNOWN_EXTENTS.iter().find(|(c, _, [a, b, c2, d], _)| {
+                *c != *code && x0 >= *a && x1 <= *c2 && y0 >= *b && y1 <= *d
+            }) {
+                Some((other, other_name, ..)) => {
+                    format!("They fit EPSG:{other} ({other_name}): pass {other}")
+                }
+                None => "Pass the CRS they are in".to_string(),
+            }
+        };
+        return Err(wrong(format!(
+            "are outside the area of EPSG:{code} ({name}), {area}. {hint}"
+        )));
+    }
+    if geom::looks_geographic(Some(bbox)) && (x1 - x0).max(y1 - y0) < 360.0 {
+        return Ok(Some(format!(
+            "the coordinates ({span}) look like longitude/latitude in degrees, but {crs} is in \
+             metres; if they are degrees, open the file with crs 4326"
+        )));
+    }
+    // A projected CRS must map the coordinates back onto the Earth.
+    let mid = [(x0 + x1) / 2.0, (y0 + y1) / 2.0];
+    let corners = [[x0, y0], [x0, y1], [x1, y0], [x1, y1], mid];
+    let off_earth = proj(crs).and_then(|src| {
+        let dst = proj(Crs::WGS84)?;
+        Ok(corners.iter().any(|[x, y]| {
+            let mut p = (*x, *y, 0.0);
+            proj4rs::transform::transform(&src, &dst, &mut p).is_err()
+                || !p.0.is_finite()
+                || !p.1.is_finite()
+                || p.1.to_degrees().abs() > 90.0
+        }))
+    })?;
+    Ok(off_earth.then(|| {
+        format!(
+            "the coordinates ({span}) do not map onto the Earth in {crs}; check that this is \
+             the CRS they are in"
+        )
+    }))
+}
+
 fn is_geographic_proj4(proj4: &str) -> bool {
     proj4_param(proj4, "proj").is_some_and(|p| p == "longlat" || p == "latlong")
 }
@@ -414,6 +508,50 @@ mod tests {
         for ok in [4326, 3059, 3857, 3035, 32635, 2056] {
             assert_eq!(datum_warning(Crs::epsg(ok)), None, "EPSG:{ok}");
         }
+    }
+
+    #[test]
+    fn mercator_is_recognised() {
+        assert!(is_mercator(Crs::epsg(3857)).unwrap());
+        for not in [4326, 3059, 32635] {
+            assert!(!is_mercator(Crs::epsg(not)).unwrap(), "EPSG:{not}");
+        }
+    }
+
+    #[test]
+    fn coordinates_must_fit_the_crs() {
+        // Riga in degrees and in LKS-92 metres.
+        let deg = [24.0, 56.9, 24.3, 57.1];
+        let lks = [496_000.0, 300_000.0, 519_000.0, 323_000.0];
+        assert_eq!(check_coordinates(Crs::WGS84, deg).unwrap(), None);
+        assert_eq!(check_coordinates(Crs::LKS92, lks).unwrap(), None);
+        // Metres declared as degrees.
+        let e = check_coordinates(Crs::WGS84, lks).unwrap_err().to_string();
+        assert!(e.contains("are not degrees") && e.contains("3059"), "{e}");
+        // Degrees declared as LKS-92.
+        let e = check_coordinates(Crs::LKS92, deg).unwrap_err().to_string();
+        assert!(e.contains("pass 4326"), "{e}");
+        // LKS-92 declared as Latvia TM on the other false northing (EPSG:25884).
+        let e = check_coordinates(Crs::epsg(25884), lks)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("pass 3059"), "{e}");
+        // Swapped latitude/longitude still are degrees: no error from this check.
+        assert_eq!(
+            check_coordinates(Crs::WGS84, [56.9, 24.0, 57.1, 24.3]).unwrap(),
+            None
+        );
+        // A projected CRS A-GIS has no area for: degrees are a warning, not an error.
+        let w = check_coordinates(Crs::epsg(32635), deg).unwrap().unwrap();
+        assert!(w.contains("look like longitude/latitude"), "{w}");
+        assert_eq!(
+            check_coordinates(
+                Crs::epsg(32635),
+                [300_000.0, 6_300_000.0, 330_000.0, 6_330_000.0]
+            )
+            .unwrap(),
+            None
+        );
     }
 
     #[test]
