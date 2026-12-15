@@ -622,3 +622,21 @@ fn shapefile_says_which_polygon_parts_it_leaves_out() {
         done.warnings
     );
 }
+
+#[test]
+fn export_to_a_crs_needs_the_crs_of_the_layer() {
+    let layer = Layer {
+        id: "p".into(),
+        crs: None,
+        features: vec![Feature {
+            geometry: Some(Geometry::Point(Point::new(506000.0, 312000.0))),
+            properties: Default::default(),
+        }],
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let opts = ExportOptions {
+        crs: Some(Crs::WGS84),
+        ..Default::default()
+    };
+    assert!(agis_io::export_with(&layer, &dir.path().join("p.geojson"), &opts).is_err());
+}
