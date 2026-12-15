@@ -431,7 +431,9 @@ fn one_placeholder_row_does_not_condemn_the_file() {
     let o = agis_io::open_with(&csv, &opts).unwrap();
     assert_eq!(o.layer.crs, Some(Crs::LKS92));
     assert!(
-        o.warnings.iter().any(|w| w.contains("1 of 3 features")),
+        o.warnings
+            .iter()
+            .any(|w| w.contains("exactly 0,0 (features 2)")),
         "{:?}",
         o.warnings
     );
@@ -454,4 +456,72 @@ fn one_placeholder_row_does_not_condemn_the_file() {
         "{:?}",
         o.warnings
     );
+}
+
+#[test]
+fn swapped_and_zero_coordinates_are_flagged_on_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("swapped.csv");
+    // Riga with the values of lat and lon swapped, and an empty position written as 0,0.
+    std::fs::write(&csv, "name,lat,lon\nriga,24.1,56.95\nnone,0,0\n").unwrap();
+    let o = agis_io::open_with(&csv, &OpenOptions::default()).unwrap();
+    let w = o.warnings.join("\n");
+    assert!(w.contains("wrong order"), "{w}");
+    assert!(w.contains("exactly 0,0"), "{w}");
+}
+
+#[test]
+fn opens_lks_2020_shapefiles() {
+    let dir = tempfile::tempdir().unwrap();
+    for ext in ["shp", "shx", "dbf", "cpg"] {
+        std::fs::copy(
+            path(&format!("riga/apkaimes_lks92.{ext}")),
+            dir.path().join(format!("a.{ext}")),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        dir.path().join("a.prj"),
+        r#"PROJCS["LKS-2020_Latvia_TM",GEOGCS["LKS-2020",DATUM["Latvian_coordinate_system_2020",SPHEROID["GRS_1980",6378137.0,298.257222101]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",500000.0],PARAMETER["False_Northing",-6000000.0],PARAMETER["Central_Meridian",24.0],PARAMETER["Scale_Factor",0.9996],PARAMETER["Latitude_Of_Origin",0.0],UNIT["Meter",1.0]]"#,
+    )
+    .unwrap();
+    let o = agis_io::open_with(&dir.path().join("a.shp"), &OpenOptions::default()).unwrap();
+    assert_eq!(o.layer.crs, Some(Crs::epsg(10306)), "{:?}", o.warnings);
+
+    // Exported to LKS-92, it says how: a null shift, off by up to 0.15 m.
+    let out = dir.path().join("b.geojson");
+    let done = agis_io::export_with(
+        &o.layer,
+        &out,
+        &ExportOptions {
+            crs: Some(Crs::LKS92),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let t = done.transformation.expect("reprojected");
+    assert_eq!((t.method, t.accuracy_m), ("null datum shift", Some(0.15)));
+    assert!(
+        done.warnings.iter().any(|w| w.contains("EPSG:10838")),
+        "{:?}",
+        done.warnings
+    );
+}
+
+#[test]
+fn export_to_a_crs_needs_the_crs_of_the_layer() {
+    let layer = Layer {
+        id: "p".into(),
+        crs: None,
+        features: vec![Feature {
+            geometry: Some(Geometry::Point(Point::new(506000.0, 312000.0))),
+            properties: Default::default(),
+        }],
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let opts = ExportOptions {
+        crs: Some(Crs::WGS84),
+        ..Default::default()
+    };
+    assert!(agis_io::export_with(&layer, &dir.path().join("p.geojson"), &opts).is_err());
 }

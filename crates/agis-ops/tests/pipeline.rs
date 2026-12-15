@@ -840,7 +840,7 @@ fn a_few_bad_rows_do_not_condemn_the_table() {
     )
     .unwrap();
     let w = answer["layers"][0]["warnings"].to_string();
-    assert!(w.contains("1 of 3 rows") && w.contains("rows 3"), "{w}");
+    assert!(w.contains("exactly 0,0 (rows 3)"), "{w}");
     assert_eq!(s.get("p").unwrap().crs, Some(Crs::LKS92));
 }
 
@@ -854,4 +854,48 @@ fn a_grid_box_must_fit_its_crs() {
         ),
     );
     assert!(e.contains("pass 4326"), "{e}");
+}
+
+#[test]
+fn reproject_reports_its_transformation() {
+    let mut s = example_session();
+    let answer = run(
+        &mut s,
+        step(json!({"op": "reproject", "input": "apkaimes", "crs": 4326, "as": "w"})),
+    )
+    .unwrap();
+    let t = &answer["layers"][0]["transformation"];
+    assert_eq!(t["method"], "null datum shift", "{answer}");
+    assert_eq!(t["accuracy_m"], 1.0, "{answer}");
+    let answer = run(
+        &mut s,
+        step(json!({"op": "reproject", "input": "w", "crs": 3857, "as": "m"})),
+    )
+    .unwrap();
+    assert_eq!(
+        answer["layers"][0]["transformation"]["method"],
+        "projection only"
+    );
+}
+
+#[test]
+fn mixing_lks_92_and_lks_2020_is_never_silent() {
+    let mut s = example_session();
+    let mut zones = s.get("zones").unwrap().clone();
+    zones.id = "zones_2020".into();
+    zones.crs = Some(Crs::epsg(10306));
+    s.insert(zones);
+    let answer = run(
+        &mut s,
+        step(json!({"op": "spatial_join", "input": "addresses", "join": "zones_2020", "predicate": "within", "fields": ["depot"], "as": "j"})),
+    )
+    .unwrap();
+    let w = answer["layers"][0]["warnings"].to_string();
+    assert!(
+        w.contains("reprojected") && w.contains("0.07–0.15 m"),
+        "{w}"
+    );
+    let aligned = &answer["layers"][0]["aligned"][0];
+    assert_eq!(aligned["layer"], "zones_2020", "{answer}");
+    assert_eq!(aligned["transformation"]["accuracy_m"], 0.15, "{answer}");
 }
