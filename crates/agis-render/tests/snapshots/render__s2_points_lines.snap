@@ -1,0 +1,6 @@
+---
+source: crates/agis-render/tests/render.rs
+expression: png
+extension: png
+snapshot_kind: binary
+---

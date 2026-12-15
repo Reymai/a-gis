@@ -108,8 +108,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with: { toolchain: "1.97" }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      # Until stage 3 the binary links little (no rmcp, tokio or resvg yet), so this limit
-      # only starts to mean something then.
+      # Stage 3 linked rmcp, tokio, resvg and the map font: 8.8 MB on Linux x86_64 (4.8 MB before).
       - run: cargo build --locked --release -p agis-cli
       - name: Check binary size
         shell: bash

@@ -1,8 +1,9 @@
 //! `agis`: the command line. Same commands as the MCP server.
 //!
-//! Every command prints one JSON document on stdout. Errors go to stderr with exit code 1;
-//! `render`, which comes in stage 3, exits with code 2. The CLI keeps no state between runs,
-//! so a "layer" here is a file path, and `run` opens and writes the files its pipeline names.
+//! Every command prints one JSON document on stdout; errors go to stderr with exit code 1. The
+//! CLI keeps no state between runs, so a "layer" here is a file path, and `run` opens and
+//! writes the files its pipeline names. `agis mcp` starts the MCP server with the same commands
+//! as tools, on standard input and output.
 
 use agis_core::Crs;
 use agis_io::{CsvColumns, ExportOptions, Format, OpenOptions, ReadLimits, WritePolicy};
@@ -69,11 +70,56 @@ enum Command {
         #[arg(long, value_name = "MB", default_value_t = agis_io::DEFAULT_MAX_BYTES >> 20)]
         max_mb: u64,
     },
-    /// Draw a map to PNG and SVG
+    /// Draw a map to PNG and SVG (the SVG next to the PNG)
     Render {
-        layers: Vec<String>,
+        /// Files to draw, bottom first
+        #[arg(required = true)]
+        layers: Vec<PathBuf>,
+        /// Output PNG; the SVG is written next to it
         #[arg(short, long)]
-        output: String,
+        output: PathBuf,
+        /// Style of the layer in the same position, as JSON, e.g.
+        /// '{"color_by": "population", "label": "apkaime"}'; repeat for each layer
+        #[arg(long, value_name = "JSON")]
+        style: Vec<String>,
+        /// Title above the map
+        #[arg(long)]
+        title: Option<String>,
+        /// Image width in pixels (default 1200)
+        #[arg(long)]
+        width: Option<u32>,
+        /// Image height in pixels (default: from the shape of the data)
+        #[arg(long)]
+        height: Option<u32>,
+        /// EPSG code to draw in (default: the CRS of the first layer)
+        #[arg(long, value_name = "EPSG")]
+        crs: Option<u32>,
+        /// Area to show: min_x,min_y,max_x,max_y in the map CRS, or the number of the layer to
+        /// fit, e.g. 1 for the first file (default: all layers)
+        #[arg(long, value_name = "BOX|N", allow_hyphen_values = true)]
+        extent: Option<String>,
+        /// EPSG code of every input file, when the files do not say it
+        #[arg(long = "source-crs", value_name = "EPSG")]
+        source_crs: Option<u32>,
+        /// Leave out the legend
+        #[arg(long)]
+        no_legend: bool,
+        /// Replace existing files
+        #[arg(long)]
+        overwrite: bool,
+        /// Refuse input larger than this many megabytes
+        #[arg(long, value_name = "MB", default_value_t = agis_io::DEFAULT_MAX_BYTES >> 20)]
+        max_mb: u64,
+    },
+    /// Start the MCP server on standard input and output (for Claude Code and other agents)
+    Mcp {
+        /// Folder the server may read and write; relative paths start here (default: the
+        /// current folder)
+        #[arg(long, value_name = "DIR")]
+        root: Option<PathBuf>,
+        /// Refuse input larger than this many megabytes
+        #[arg(long, value_name = "MB", default_value_t = agis_io::DEFAULT_MAX_BYTES >> 20)]
+        max_mb: u64,
     },
     /// Save a layer in a format and CRS
     Export {
@@ -238,13 +284,175 @@ fn run(command: Command) -> Result<Value, String> {
             overwrite,
             max_mb,
         } => run_pipeline(&pipeline, overwrite, max_mb).map_err(e),
-        Command::Render { .. } => Err("not implemented yet: `render` comes in stage 3".into()),
+        Command::Render {
+            layers,
+            output,
+            style,
+            title,
+            width,
+            height,
+            crs,
+            extent,
+            source_crs,
+            no_legend,
+            overwrite,
+            max_mb,
+        } => {
+            let r = RenderArgs {
+                layers,
+                output,
+                style,
+                title,
+                width,
+                height,
+                crs,
+                extent,
+                source_crs,
+                no_legend,
+                overwrite,
+                max_mb,
+            };
+            render(r).map_err(e)
+        }
+        Command::Mcp { .. } => unreachable!("handled in main"),
     }
+}
+
+fn specs_len(spec: &Value) -> usize {
+    spec["layers"].as_array().map_or(0, Vec::len)
+}
+
+struct RenderArgs {
+    layers: Vec<PathBuf>,
+    output: PathBuf,
+    style: Vec<String>,
+    title: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+    crs: Option<u32>,
+    extent: Option<String>,
+    source_crs: Option<u32>,
+    no_legend: bool,
+    overwrite: bool,
+    max_mb: u64,
+}
+
+fn render(a: RenderArgs) -> agis_core::Result<Value> {
+    let invalid = |m: String| agis_core::Error::Invalid(m);
+    if a.style.len() > a.layers.len() {
+        return Err(invalid(format!(
+            "{} --style for {} layers; give at most one per layer, in the same order",
+            a.style.len(),
+            a.layers.len()
+        )));
+    }
+    let mut session = agis_core::Session::new();
+    let mut warnings = vec![];
+    let mut specs = vec![];
+    for (i, path) in a.layers.iter().enumerate() {
+        let input = Input {
+            path: path.clone(),
+            source_crs: a.source_crs,
+            x: None,
+            y: None,
+            wkt: None,
+            encoding: None,
+            id: None,
+            max_mb: a.max_mb,
+        };
+        let o = open(&input)?;
+        warnings.extend(
+            o.warnings
+                .into_iter()
+                .map(|w| format!("{}: {w}", path.display())),
+        );
+        let id = session.insert(o.layer);
+        let mut style = match a.style.get(i) {
+            None => serde_json::Map::new(),
+            Some(text) => match serde_json::from_str(text) {
+                Ok(Value::Object(m)) => m,
+                _ => {
+                    return Err(invalid(format!(
+                        "--style {} is not a JSON object such as '{{\"fill\": \"#4477aa\"}}'",
+                        i + 1
+                    )));
+                }
+            },
+        };
+        style.insert("layer".into(), Value::from(id));
+        specs.push(Value::Object(style));
+    }
+    let mut spec = serde_json::json!({"layers": specs});
+    let opt = |v: Option<Value>| v.unwrap_or(Value::Null);
+    spec["title"] = opt(a.title.map(Value::from));
+    spec["width"] = opt(a.width.map(Value::from));
+    spec["height"] = opt(a.height.map(Value::from));
+    spec["crs"] = opt(a.crs.map(Value::from));
+    if a.no_legend {
+        spec["legend"] = Value::from(false);
+    }
+    if let Some(e) = &a.extent {
+        let numbers: Vec<f64> = e.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+        spec["extent"] = if numbers.len() == 4 && e.split(',').count() == 4 {
+            Value::from(numbers)
+        } else {
+            match e.trim().parse::<usize>() {
+                Ok(n) if (1..=specs_len(&spec)).contains(&n) => {
+                    spec["layers"][n - 1]["layer"].clone()
+                }
+                _ => {
+                    return Err(invalid(format!(
+                        "--extent `{e}`: give min_x,min_y,max_x,max_y or the number of a layer, \
+                         1 to {}",
+                        specs_len(&spec)
+                    )));
+                }
+            }
+        };
+    }
+    let spec = agis_render::MapSpec::from_json(spec)?;
+    let layers = spec
+        .layers
+        .iter()
+        .map(|l| session.get(&l.style().layer))
+        .collect::<agis_core::Result<Vec<_>>>()?;
+    agis_render::output_paths(&a.output)?;
+    let map = agis_render::render(&spec, &layers)?;
+    let saved = agis_render::save(
+        &map,
+        &a.output,
+        &WritePolicy {
+            overwrite: a.overwrite,
+            allowed_dir: None,
+        },
+    )?;
+    let mut answer = serde_json::to_value(&map.info).expect("serialisable");
+    answer["png"] = Value::from(saved.png);
+    answer["svg"] = Value::from(saved.svg);
+    answer["bytes"] = Value::from(saved.bytes);
+    Ok(with_warnings(answer, warnings))
 }
 
 fn main() -> ExitCode {
     let command = Cli::parse().command;
-    let later = matches!(command, Command::Render { .. });
+    if let Command::Mcp { root, max_mb } = command {
+        let root = match root {
+            Some(r) => r,
+            None => std::env::current_dir().unwrap_or_default(),
+        };
+        let config = agis_mcp::Config {
+            root,
+            max_bytes: max_mb.saturating_mul(1 << 20),
+        };
+        // Standard output carries the protocol, so messages go to standard error.
+        return match agis_mcp::serve_stdio(config) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     match run(command) {
         Ok(answer) => {
             println!(
@@ -255,7 +463,7 @@ fn main() -> ExitCode {
         }
         Err(msg) => {
             eprintln!("error: {msg}");
-            ExitCode::from(if later { 2 } else { 1 })
+            ExitCode::FAILURE
         }
     }
 }

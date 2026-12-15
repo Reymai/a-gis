@@ -1,0 +1,37 @@
+---
+source: crates/agis-mcp/tests/tools.rs
+expression: open
+---
+{
+  "id": "apkaimes",
+  "features": 58,
+  "geometry_types": {
+    "Polygon": 58
+  },
+  "crs": {
+    "epsg": 3059,
+    "name": "LKS92 / Latvia TM",
+    "geographic": false,
+    "units": "metre"
+  },
+  "bbox": [
+    495970.0002,
+    301544.7371,
+    519750.2032,
+    326980.4361
+  ],
+  "fields": [
+    {
+      "name": "gid",
+      "type": "integer"
+    },
+    {
+      "name": "apkaime",
+      "type": "string"
+    }
+  ],
+  "format": "shapefile",
+  "session": [
+    "apkaimes"
+  ]
+}

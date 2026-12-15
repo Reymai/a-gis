@@ -3,9 +3,23 @@
 A lightweight headless GIS engine in Rust for AI agents: one small binary with an MCP server and a
 CLI. The agent reads geodata, runs spatial analysis and draws a map image, without QGIS running.
 
-**Status: stage 1** (data). The CLI opens, inspects and converts GeoJSON, CSV and Shapefiles
-(also zipped) and reprojects between EPSG codes. Spatial operations (stage 2), maps and the MCP
-server (stage 3) are not there yet; their tests are in place and fail on purpose.
+**Status: stage 3** (maps and MCP). The engine opens, inspects and converts GeoJSON, CSV and
+Shapefiles (also zipped), reprojects between EPSG codes, runs 21 spatial operations in pipelines,
+and draws maps to PNG and SVG. `agis mcp` serves the same commands to agents as six MCP tools.
+In the agent exam, Claude Code solved all five scenarios of the spec with only these tools
+([docs/agent-exam.md](docs/agent-exam.md)).
+
+## With Claude Code
+
+```sh
+cargo build --release -p agis-cli
+claude mcp add agis -- "$PWD/target/release/agis" mcp --root /path/to/your/data
+```
+
+The server reads and writes files only inside `--root` (default: the folder it starts in). The
+agent gets six tools: `open`, `inspect`, `run`, `render`, `export` and `ops`. Answers are short
+JSON summaries (at most about 2 000 tokens); `render` also returns the map as an image, so the
+agent can look at its result.
 
 ## Usage
 
@@ -14,6 +28,12 @@ agis open testdata/riga/apkaimes_lks92.zip          # id, features, geometry typ
 agis inspect testdata/riga/addresses_vzd.csv        # plus 5 sample features and field statistics
 agis export testdata/riga/apkaimes_lks92.shp -o apkaimes.geojson --crs 4326
 agis export points.csv --x E --y N --source-crs 3059 -o points.shp
+agis ops                                            # the operations of `run`
+agis run testdata/pipelines/s2_shop_candidates.json # a pipeline of operations
+agis render joined.geojson river.geojson -o map.png \
+  --style '{"color_by": "population", "label": "apkaime"}' --style '{"stroke": "#3a7bd5"}' \
+  --extent 1 --title "Population"                   # PNG and SVG, legend, scale bar
+agis mcp --root data/                               # the MCP server on stdin/stdout
 ```
 
 Every command prints one JSON document. `open` and `inspect` never print the layer itself, only a
@@ -43,19 +63,21 @@ the same input gives the same bytes. `export` never overwrites a file unless giv
 ## Development
 
 ```sh
-cargo test                          # what works now
-cargo test -- --ignored             # reference tests of later stages (fail until done)
+cargo test                          # everything, including insta snapshots of answers and maps
+tools/agent_exam.sh /tmp/exam       # the agent exam through Claude Code (needs `claude`)
 python3 tools/risk_check.py  # geo vs GEOS, proj4rs vs PROJ (needs GDAL Python bindings)
 tools/make_references.sh            # regenerate references (needs GDAL and QGIS)
 ```
 
 Test data and its sources: [testdata/README.md](testdata/README.md). Stack versions and licences:
 [docs/stack.md](docs/stack.md). Stage reports: [stage 0](docs/stage-0-report.md),
-[stage 1](docs/stage-1-report.md).
+[stage 1](docs/stage-1-report.md), [stage 2](docs/stage-2-report.md),
+[stage 3](docs/stage-3-report.md).
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). The test data under `testdata/` keeps the licences of its sources (CC BY 4.0, ODbL 1.0, public domain), listed in [testdata/README.md](testdata/README.md).
+MIT, see [LICENSE](LICENSE). The binary embeds the Noto Sans font (SIL Open Font License) and
+links `rmcp` (Apache-2.0): see [NOTICE.md](NOTICE.md), which ships with every binary. The test data under `testdata/` keeps the licences of its sources (CC BY 4.0, ODbL 1.0, public domain), listed in [testdata/README.md](testdata/README.md).
 
 ## Authorship
 
