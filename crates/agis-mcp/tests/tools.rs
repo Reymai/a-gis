@@ -336,3 +336,82 @@ async fn answers_match_snapshots() {
     insta::assert_json_snapshot!("render", render);
     insta::assert_json_snapshot!("ops_join_table", ops);
 }
+
+/// Review of #27: `export` with overwrite never replaces a file opened in the session.
+#[tokio::test]
+async fn export_never_replaces_an_opened_file() {
+    let (client, dir) = start().await;
+    ok(&call(&client, "open", json!({"path": "apkaimes_lks92.shp"})).await);
+    ok(&call(&client, "open", json!({"path": "supermarkets_osm.csv"})).await);
+    let before = std::fs::read(dir.path().join("apkaimes_lks92.dbf")).unwrap();
+    for path in [
+        "apkaimes_lks92.shp",
+        "apkaimes_lks92.dbf",
+        "supermarkets_osm.csv",
+    ] {
+        let e = error(
+            &call(
+                &client,
+                "export",
+                json!({"layer": "supermarkets_osm", "path": path, "overwrite": true}),
+            )
+            .await,
+        );
+        assert!(e.contains("which was opened in this session"), "{e}");
+    }
+    assert_eq!(
+        std::fs::read(dir.path().join("apkaimes_lks92.dbf")).unwrap(),
+        before
+    );
+    // Other paths are still written, and overwritten when asked.
+    for _ in 0..2 {
+        ok(&call(
+            &client,
+            "export",
+            json!({"layer": "supermarkets_osm", "path": "shops.geojson", "overwrite": true}),
+        )
+        .await);
+    }
+}
+
+/// Review of #27: a big map is shown scaled down, saved full size.
+#[tokio::test]
+async fn big_maps_are_shown_scaled_down() {
+    let (client, dir) = start().await;
+    ok(&call(&client, "open", json!({"path": "apkaimes_lks92.shp"})).await);
+    let r = call(
+        &client,
+        "render",
+        json!({"layers": ["apkaimes_lks92"], "width": 3200, "height": 2400}),
+    )
+    .await;
+    let info = ok(&r);
+    assert_eq!(
+        (info["width"].as_u64(), info["height"].as_u64()),
+        (Some(3200), Some(2400))
+    );
+    assert_eq!(
+        info["shown"],
+        "image scaled to 1568×1176; the saved PNG is full size"
+    );
+    let png = r
+        .content
+        .iter()
+        .find_map(|c| c.as_image())
+        .map(|i| {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD
+                .decode(&i.data)
+                .unwrap()
+        })
+        .expect("an image");
+    let size = |b: &[u8]| {
+        (
+            u32::from_be_bytes(b[16..20].try_into().unwrap()),
+            u32::from_be_bytes(b[20..24].try_into().unwrap()),
+        )
+    };
+    assert_eq!(size(&png), (1568, 1176));
+    let saved = std::fs::read(dir.path().join("map.png")).unwrap();
+    assert_eq!(size(&saved), (3200, 2400));
+}

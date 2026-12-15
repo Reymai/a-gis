@@ -15,6 +15,17 @@ const LEGEND_HEAD: f64 = 24.0;
 const LEGEND_GAP: f64 = 12.0;
 /// Average advance of Noto Sans, as a share of the font size, to size boxes for text.
 const CHAR_W: f64 = 0.56;
+/// Characters of a legend line that fit in the widest legend (340 px at 12 px).
+const LEGEND_CHARS: usize = 42;
+
+/// `s` cut to `n` characters, with an ellipsis when cut.
+fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() > n {
+        s.chars().take(n.saturating_sub(1)).chain(['…']).collect()
+    } else {
+        s.to_string()
+    }
+}
 /// Vertices closer than this to the previous one (in pixels) are not written.
 const MIN_STEP: f64 = 0.5;
 const TEXT: &str = "#222222";
@@ -253,7 +264,7 @@ struct Candidate {
     size: f64,
     /// Placed first: larger polygons and longer lines win.
     priority: f64,
-    /// Order of layers (top first) and features, for ties.
+    /// Layer index (higher is drawn on top, and its labels are placed first) and feature index.
     order: (usize, usize),
     anchor_start: bool,
     layer: usize,
@@ -434,7 +445,7 @@ pub(crate) fn draw(
     let mut colorings = vec![];
     let mut kinds = vec![];
     for (st, layer) in styles.iter().zip(layers) {
-        colorings.push(style::coloring(st, layer)?);
+        colorings.push(style::coloring(st, layer, &mut warnings)?);
         kinds.push(kind_of(layer));
         if let Some(f) = &st.label
             && !layer.fields().iter().any(|fi| &fi.name == f)
@@ -460,14 +471,15 @@ pub(crate) fn draw(
             let entries = c.legend();
             if entries.is_empty() {
                 legend_rows += 1;
-                legend_chars = legend_chars.max(name.chars().count());
+                legend_chars = legend_chars.max(name.chars().count().min(LEGEND_CHARS));
             } else {
                 let head = format!("{name}: {}", c.field().unwrap_or_default());
-                legend_chars = legend_chars.max(head.chars().count());
+                legend_chars = legend_chars.max(head.chars().count().min(LEGEND_CHARS));
                 legend_rows += entries.len();
                 for e in &entries {
-                    legend_chars =
-                        legend_chars.max(e.label.chars().count() + e.count.to_string().len() + 3);
+                    legend_chars = legend_chars.max(
+                        (e.label.chars().count() + e.count.to_string().len() + 3).min(LEGEND_CHARS),
+                    );
                 }
             }
         }
@@ -592,7 +604,7 @@ pub(crate) fn draw(
             let color = coloring.color(&f.properties);
             add_geometry(&mut shapes, g, &view, color, p.radius);
             if let Some(field) = &st.label
-                && let Some(text) = f.properties.get(field).and_then(style::text)
+                && let Some(text) = f.properties.get(field).and_then(style::label_text)
                 && let Some(((x, y), priority, start)) = label_anchor(g, &view)
             {
                 let text: String = if text.chars().count() > 40 {
@@ -607,7 +619,7 @@ pub(crate) fn draw(
                         y,
                         size: st.label_size.unwrap_or(11.0),
                         priority,
-                        order: (styles.len() - i, fi),
+                        order: (i, fi),
                         anchor_start: start,
                         layer: i,
                     });
@@ -667,7 +679,8 @@ pub(crate) fn draw(
         });
     }
 
-    // Labels on top of every layer, greedily, without overlaps.
+    // Labels on top of every layer, greedily, without overlaps: the labels of the top layer
+    // first (points over the polygons they stand in), then larger features, then input order.
     candidates.sort_by(|a, b| {
         b.order
             .0
@@ -678,6 +691,11 @@ pub(crate) fn draw(
     let mut placed: Vec<[f64; 4]> = vec![];
     let mut label_svg = String::new();
     for c in &candidates {
+        let count = infos[c.layer].labels.as_mut().expect("labelled layer");
+        if placed.len() >= MAX_LABELS {
+            count.skipped += 1;
+            continue;
+        }
         let w = c.text.chars().count() as f64 * c.size * CHAR_W;
         let h = c.size * 1.25;
         let (x, y) = if c.anchor_start {
@@ -689,8 +707,7 @@ pub(crate) fn draw(
         let b = [left - 2.0, y - c.size, left + w + 2.0, y - c.size + h];
         let inside = b[0] >= fx && b[2] <= fx + fw && b[1] >= fy && b[3] <= fy + fh;
         let free = !placed.iter().any(|p| intersects(*p, b));
-        let count = infos[c.layer].labels.as_mut().expect("labelled layer");
-        if inside && free && placed.len() < MAX_LABELS {
+        if inside && free {
             placed.push(b);
             count.placed += 1;
             let _ = writeln!(
@@ -818,7 +835,7 @@ pub(crate) fn draw(
                     "<text x=\"{}\" y=\"{}\" font-size=\"12\" fill=\"{TEXT}\">{}</text>",
                     px(lx + 24.0),
                     px(y),
-                    xml(&name)
+                    xml(&clip(&name, LEGEND_CHARS - 3))
                 );
             } else {
                 y += LEGEND_HEAD;
@@ -827,9 +844,9 @@ pub(crate) fn draw(
                     "<text x=\"{}\" y=\"{}\" font-size=\"13\" fill=\"{TEXT}\">{}</text>",
                     px(lx),
                     px(y - 4.0),
-                    xml(&format!(
-                        "{name}: {}",
-                        colorings[i].field().unwrap_or_default()
+                    xml(&clip(
+                        &format!("{name}: {}", colorings[i].field().unwrap_or_default()),
+                        LEGEND_CHARS - 3
                     ))
                 );
                 for e in &entries {
@@ -840,7 +857,10 @@ pub(crate) fn draw(
                         "<text x=\"{}\" y=\"{}\" font-size=\"12\" fill=\"{TEXT}\">{} <tspan fill=\"{MUTED}\">({})</tspan></text>",
                         px(lx + 24.0),
                         px(y),
-                        xml(&e.label),
+                        xml(&clip(
+                            &e.label,
+                            LEGEND_CHARS.saturating_sub(e.count.to_string().len() + 6)
+                        )),
                         e.count
                     );
                 }

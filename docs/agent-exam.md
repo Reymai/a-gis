@@ -16,7 +16,8 @@ copy of `testdata/riga/` (inputs only, no references), with:
 - the prompt below and nothing else: no tool names, operations, CRS or steps.
 
 `tools/grade_exam.py` then checks the files and the final answer against the references in
-`testdata/reference/`. Whether the map shows the right thing is judged by looking at it.
+`testdata/reference/`, and fails a scenario whose `Read`, `Glob` or `Grep` calls leave its
+folder, since the references are in the repository. Whether the map shows the right thing is judged by looking at it.
 
 ## Prompts and pass criteria
 

@@ -469,3 +469,11 @@ fn fnv1a(bytes: &[u8]) -> String {
     }
     format!("{h:016x}")
 }
+
+/// Review of #27: the server never takes the folder it starts in by default.
+#[test]
+fn mcp_needs_a_root() {
+    let out = agis(&["mcp"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("--root"), "{}", stderr(&out));
+}

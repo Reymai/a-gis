@@ -16,8 +16,8 @@ cargo build --release -p agis-cli
 claude mcp add agis -- "$PWD/target/release/agis" mcp --root /path/to/your/data
 ```
 
-The server reads and writes files only inside `--root` (default: the folder it starts in). The
-agent gets six tools: `open`, `inspect`, `run`, `render`, `export` and `ops`. Answers are short
+The server reads and writes files only inside `--root`, which is required: point it at a data
+folder, never your home folder. The agent gets six tools: `open`, `inspect`, `run`, `render`, `export` and `ops`. Answers are short
 JSON summaries (at most about 2 000 tokens); `render` also returns the map as an image, so the
 agent can look at its result.
 

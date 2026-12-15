@@ -33,18 +33,15 @@ fn largest_array(v: &Value, at: String, best: &mut Option<(usize, String)>) {
     }
 }
 
-/// Shortens `v` until it fits in `limit` bytes: halves the largest array again and again and
-/// says so in `truncated`, a list of what was cut. An answer that still does not fit is
-/// replaced by a note.
+/// Shortens `v` until it fits in `limit` bytes, the note included: halves the largest array
+/// again and again and says what it cut in `truncated`. An answer that still does not fit (one
+/// huge value rather than long lists) is replaced by a note that says so.
 pub fn fit(mut v: Value, limit: usize) -> Value {
     if size(&v) <= limit {
         return v;
     }
     let mut cuts: Vec<(String, usize, usize)> = vec![];
     for _ in 0..64 {
-        if size(&v) <= limit {
-            break;
-        }
         let mut best = None;
         largest_array(&v, String::new(), &mut best);
         let Some((_, at)) = best else { break };
@@ -59,8 +56,22 @@ pub fn fit(mut v: Value, limit: usize) -> Value {
             Some(c) => c.2 = kept,
             None => cuts.push((at, total, kept)),
         }
+        // Measure with the note, which is part of the answer.
+        if let Some(o) = v.as_object_mut() {
+            o.insert("truncated".into(), note(&cuts));
+        }
+        if size(&v) <= limit {
+            return v;
+        }
     }
-    let note: Vec<Value> = cuts
+    json!({
+        "truncated": "the answer was too large to show even shortened; ask for less, e.g. a \
+                      smaller layer or fewer steps per call"
+    })
+}
+
+fn note(cuts: &[(String, usize, usize)]) -> Value {
+    let cuts: Vec<Value> = cuts
         .iter()
         .map(|(p, total, kept)| {
             json!(format!(
@@ -69,18 +80,7 @@ pub fn fit(mut v: Value, limit: usize) -> Value {
             ))
         })
         .collect();
-    if let Some(o) = v.as_object_mut() {
-        o.insert(
-            "truncated".into(),
-            json!({"why": "answers are kept under ~2,000 tokens", "cuts": note}),
-        );
-    }
-    if size(&v) > limit {
-        return json!({
-            "truncated": "the answer was too large to show; ask for less, e.g. fewer steps per run"
-        });
-    }
-    v
+    json!({"why": "answers are kept under ~2,000 tokens", "cuts": cuts})
 }
 
 #[cfg(test)]
@@ -101,5 +101,17 @@ mod tests {
         assert_eq!(f["x"], 1);
         let cut = f["truncated"]["cuts"][0].as_str().unwrap();
         assert!(cut.starts_with("/layers shows"), "{cut}");
+    }
+
+    /// Review of #27: an answer that halving brings just under the limit must keep its content
+    /// once the note is added, not be replaced by the fallback.
+    #[test]
+    fn the_note_counts_towards_the_limit() {
+        let items: Vec<Value> = (0..60).map(|i| json!(format!("item {i:04}"))).collect();
+        let v = json!({"layers": items, "rest": "x".repeat(7_500)});
+        let f = fit(v, 8_000);
+        assert!(f.to_string().len() <= 8_000);
+        assert_eq!(f["rest"].as_str().map(str::len), Some(7_500), "{f}");
+        assert!(f["truncated"]["cuts"].is_array());
     }
 }

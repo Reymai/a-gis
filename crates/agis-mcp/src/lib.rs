@@ -58,7 +58,15 @@ impl Config {
 #[derive(Debug, Default)]
 struct State {
     session: Session,
+    /// Files opened in this session, resolved: `export` never overwrites them.
+    opened: Vec<PathBuf>,
 }
+
+/// Longest side of the map image shown to the model; the saved files keep the full size.
+pub const PREVIEW_SIDE: u32 = 1568;
+
+/// How long a call waits for an earlier one that still holds the session.
+const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The MCP server.
 #[derive(Clone)]
@@ -213,8 +221,25 @@ impl AgisServer {
         let quoted = short_input(&input);
         let joined = tokio::task::spawn_blocking(move || {
             // The lock is held outside the closure that may panic, so a panic never poisons
-            // it; `into_inner` is there for safety all the same.
-            let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
+            // it; `into_inner` is there for safety all the same. A call that the client gave up
+            // on still runs to its end; the next call waits for it, but not for ever.
+            let started = std::time::Instant::now();
+            let mut guard = loop {
+                match state.try_lock() {
+                    Ok(g) => break g,
+                    Err(std::sync::TryLockError::Poisoned(p)) => break p.into_inner(),
+                    Err(std::sync::TryLockError::WouldBlock) if started.elapsed() < BUSY_WAIT => {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(std::sync::TryLockError::WouldBlock) => {
+                        return Err(format!(
+                            "busy: an earlier call is still running after {} s; try again \
+                             later, or ask for less (a smaller layer, fewer steps)",
+                            BUSY_WAIT.as_secs()
+                        ));
+                    }
+                }
+            };
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if panic_in == Some(tool) {
                     panic!("test panic in `{tool}`");
@@ -242,9 +267,24 @@ impl AgisServer {
                 ),
                 ContentBlock::text(fit(info, MAX_ANSWER_BYTES).to_string()),
             ]),
-            Err(msg) => CallToolResult::error(vec![ContentBlock::text(format!("error: {msg}"))]),
+            Err(msg) => CallToolResult::error(vec![ContentBlock::text(cap_error(
+                format!("error: {msg}"),
+                MAX_ANSWER_BYTES,
+            ))]),
         }
     }
+}
+
+/// An error text cut to `limit` bytes, at a character boundary, saying how much was cut.
+fn cap_error(msg: String, limit: usize) -> String {
+    if msg.len() <= limit {
+        return msg;
+    }
+    let mut end = limit.saturating_sub(60);
+    while !msg.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}… ({} more bytes cut)", &msg[..end], msg.len() - end)
 }
 
 /// A path inside `root`: relative paths start there, and the result, after resolving `..` and
@@ -308,6 +348,9 @@ fn open_tool(s: &mut State, root: &Path, p: OpenParams, max_bytes: u64) -> ToolR
         },
     };
     let opened = agis_io::open_with(&path, &opts).map_err(err)?;
+    if !s.opened.contains(&path) {
+        s.opened.push(path.clone());
+    }
     let id = s.session.insert(opened.layer);
     let layer = s.session.get(&id).map_err(err)?;
     let mut answer = agis_io::summary(layer);
@@ -359,8 +402,7 @@ fn free_map_name(root: &Path) -> PathBuf {
         .expect("some name is free")
 }
 
-fn render_tool(s: &mut State, root: &Path, args: Value) -> ToolResult {
-    let spec = agis_render::MapSpec::from_json(args).map_err(err)?;
+fn render_tool(s: &mut State, root: &Path, spec: agis_render::MapSpec) -> ToolResult {
     spec.check().map_err(err)?;
     let styles: Vec<agis_render::LayerStyle> = spec.layers.iter().map(|l| l.style()).collect();
     let layers = styles
@@ -379,11 +421,20 @@ fn render_tool(s: &mut State, root: &Path, args: Value) -> ToolResult {
         allowed_dir: Some(root.to_path_buf()),
     };
     let saved = agis_render::save(&map, &out, &policy).map_err(err)?;
+    let (png, pw, ph) = agis_render::preview(&map, PREVIEW_SIDE).map_err(err)?;
     let mut info = serde_json::to_value(&map.info).expect("serialisable");
     let obj = info.as_object_mut().expect("an object");
     obj.insert("png".into(), Value::from(relative(root, &saved.png)));
     obj.insert("svg".into(), Value::from(relative(root, &saved.svg)));
-    Ok(Answer::Map { png: map.png, info })
+    if (pw, ph) != (map.info.width, map.info.height) {
+        obj.insert(
+            "shown".into(),
+            Value::from(format!(
+                "image scaled to {pw}×{ph}; the saved PNG is full size"
+            )),
+        );
+    }
+    Ok(Answer::Map { png, info })
 }
 
 /// A path written under `root`, as the agent can pass it back.
@@ -394,9 +445,29 @@ fn relative(root: &Path, p: &str) -> String {
         .unwrap_or_else(|_| p.to_string())
 }
 
+/// Whether writing `out` would replace `source`: the same file, or the same Shapefile set
+/// (`roads.shp` with its `.dbf`, `.shx`, `.prj` and `.cpg`).
+fn replaces(out: &Path, source: &Path) -> bool {
+    if out == source {
+        return true;
+    }
+    let shp = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("shp"));
+    (shp(out) || shp(source))
+        && out.parent() == source.parent()
+        && out.file_stem() == source.file_stem()
+}
+
 fn export_tool(s: &mut State, root: &Path, p: ExportParams) -> ToolResult {
     let layer = s.session.get(&p.layer).map_err(err)?;
     let path = inside(root, &p.path, "write")?;
+    if let Some(src) = s.opened.iter().find(|src| replaces(&path, src)) {
+        return Err(format!(
+            "refused: `{}` would replace `{}`, which was opened in this session; export to \
+             another path (overwrite does not apply to opened files)",
+            p.path,
+            relative(root, &src.display().to_string())
+        ));
+    }
     let opts = agis_io::ExportOptions {
         format: p
             .format
@@ -487,8 +558,7 @@ impl AgisServer {
     )]
     async fn render(&self, Parameters(spec): Parameters<agis_render::MapSpec>) -> CallToolResult {
         let input = to_value(&spec);
-        let args = input.clone();
-        self.call("render", input, move |s, root| render_tool(s, root, args))
+        self.call("render", input, move |s, root| render_tool(s, root, spec))
             .await
     }
 
@@ -529,4 +599,29 @@ pub fn serve_stdio(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
         .enable_all()
         .build()?
         .block_on(server.serve_stdio())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_errors_are_capped() {
+        let e = cap_error(format!("error: {}", "ā".repeat(10_000)), MAX_ANSWER_BYTES);
+        assert!(e.len() <= MAX_ANSWER_BYTES, "{}", e.len());
+        assert!(e.ends_with("more bytes cut)"));
+        assert_eq!(cap_error("short".into(), 100), "short");
+    }
+
+    #[test]
+    fn shapefile_sets_count_as_one_file() {
+        let src = Path::new("/d/roads.shp");
+        assert!(replaces(Path::new("/d/roads.shp"), src));
+        assert!(replaces(Path::new("/d/roads.dbf"), src));
+        assert!(!replaces(
+            Path::new("/d/roads.geojson"),
+            Path::new("/d/roads.csv")
+        ));
+        assert!(!replaces(Path::new("/e/roads.shp"), src));
+    }
 }

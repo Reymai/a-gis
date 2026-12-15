@@ -105,6 +105,20 @@ pub fn render(spec: &MapSpec, layers: &[&Layer]) -> Result<Rendered> {
         )));
     }
 
+    for layer in layers {
+        for (i, f) in layer.features.iter().enumerate() {
+            if let Some(g) = &f.geometry
+                && !geo::CoordsIter::coords_iter(g).all(|c| c.x.is_finite() && c.y.is_finite())
+            {
+                return Err(invalid(format!(
+                    "render: layer `{}`, feature {i} has a coordinate that is not a finite \
+                     number (NaN or infinity); fix or filter it out first",
+                    layer.id
+                )));
+            }
+        }
+    }
+
     let mut warnings = vec![];
     let map_crs = spec
         .crs
@@ -133,13 +147,67 @@ pub fn render(spec: &MapSpec, layers: &[&Layer]) -> Result<Rendered> {
         });
     }
     let refs: Vec<&Layer> = drawn.iter().map(|c| c.as_ref()).collect();
-    let svg_and_info = draw::draw(spec, &refs, map_crs, warnings)?;
+    let mut svg_and_info = draw::draw(spec, &refs, map_crs, warnings)?;
+    let missing = missing_glyphs(&svg_and_info.0);
+    if !missing.is_empty() {
+        svg_and_info.1.warnings.push(format!(
+            "the map font has no glyph for {}; those characters are not drawn",
+            missing
+                .iter()
+                .map(|c| format!("`{c}` (U+{:04X})", u32::from(*c)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     let png = rasterize(&svg_and_info.0, svg_and_info.1.width, svg_and_info.1.height)?;
     Ok(Rendered {
         svg: svg_and_info.0,
         png,
         info: svg_and_info.1,
     })
+}
+
+/// Characters in the `<text>` of `svg` that the embedded font cannot draw, at most ten.
+fn missing_glyphs(svg: &str) -> Vec<char> {
+    use skrifa::MetadataProvider;
+    let Ok(font) = skrifa::FontRef::new(FONT) else {
+        return vec![];
+    };
+    let charmap = font.charmap();
+    let mut missing = std::collections::BTreeSet::new();
+    let mut rest = svg;
+    while let Some(start) = rest.find("<text") {
+        let after = &rest[start..];
+        let Some(open) = after.find('>') else { break };
+        let Some(close) = after.find("</text>") else {
+            break;
+        };
+        let inner = &after[open + 1..close];
+        // Drop nested tags (`<tspan>`) and undo the escaping of `xml`.
+        let mut text = String::new();
+        let mut in_tag = false;
+        for c in inner.chars() {
+            match c {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                c if !in_tag => text.push(c),
+                _ => {}
+            }
+        }
+        let text = text
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&");
+        for c in text.chars() {
+            if !c.is_control() && charmap.map(c).is_none() {
+                missing.insert(c);
+            }
+        }
+        rest = &after[close + 7..];
+    }
+    missing.into_iter().take(10).collect()
 }
 
 /// Always the embedded font: the PNG must not depend on the fonts of the machine.
@@ -166,6 +234,24 @@ impl resvg::usvg::FontResolver for EmbeddedFont {
 
 /// Rasterises an SVG made by this crate.
 pub fn rasterize(svg: &str, width: u32, height: u32) -> Result<Vec<u8>> {
+    rasterize_scaled(svg, width, height, 1.0)
+}
+
+/// The map as a PNG whose longer side is at most `max_side` pixels, for showing to a model;
+/// the map itself when it is small enough already. Returns the PNG with its width and height.
+pub fn preview(map: &Rendered, max_side: u32) -> Result<(Vec<u8>, u32, u32)> {
+    let (w, h) = (map.info.width, map.info.height);
+    let long = w.max(h);
+    if long <= max_side {
+        return Ok((map.png.clone(), w, h));
+    }
+    let k = f64::from(max_side) / f64::from(long);
+    let pw = ((f64::from(w) * k).round() as u32).max(1);
+    let ph = ((f64::from(h) * k).round() as u32).max(1);
+    Ok((rasterize_scaled(&map.svg, pw, ph, k as f32)?, pw, ph))
+}
+
+fn rasterize_scaled(svg: &str, width: u32, height: u32, scale: f32) -> Result<Vec<u8>> {
     use resvg::{tiny_skia, usvg};
     let internal = |m: String| invalid(format!("render: internal error ({m}); please report it"));
     let opt = usvg::Options {
@@ -181,7 +267,7 @@ pub fn rasterize(svg: &str, width: u32, height: u32) -> Result<Vec<u8>> {
         .ok_or_else(|| internal(format!("no {width}×{height} canvas")))?;
     resvg::render(
         &tree,
-        tiny_skia::Transform::identity(),
+        tiny_skia::Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
     pixmap.encode_png().map_err(|e| internal(e.to_string()))

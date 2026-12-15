@@ -203,16 +203,22 @@ pub fn number(v: &Value) -> Option<f64> {
     .filter(|x| x.is_finite())
 }
 
-/// Text of a field value for a category or a label; `None` for null.
+/// Text of a field value as a category: the exact value, so two different numbers are never
+/// merged into one class; `None` for null.
 pub fn text(v: &Value) -> Option<String> {
     match v {
         Value::Null => None,
         Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(match n.as_f64() {
-            Some(f) if n.is_f64() => format_number(f, 2),
-            _ => n.to_string(),
-        }),
         other => Some(other.to_string()),
+    }
+}
+
+/// Text of a field value as a map label: like [`text`], with fractional numbers rounded to two
+/// decimals so labels stay short.
+pub fn label_text(v: &Value) -> Option<String> {
+    match v {
+        Value::Number(n) if n.is_f64() => n.as_f64().map(|f| format_number(f, 2)),
+        other => text(other),
     }
 }
 
@@ -247,8 +253,9 @@ fn no_data(count: usize) -> Option<Class> {
     })
 }
 
-/// Classifies the values of `style.color_by` on `layer`.
-pub fn coloring(style: &LayerStyle, layer: &Layer) -> Result<Coloring> {
+/// Classifies the values of `style.color_by` on `layer`. Values that are not numbers in a mostly
+/// numeric field are shown as "no data", with a warning pushed to `warnings`.
+pub fn coloring(style: &LayerStyle, layer: &Layer, warnings: &mut Vec<String>) -> Result<Coloring> {
     let Some(field) = &style.color_by else {
         return Ok(Coloring::Single);
     };
@@ -272,16 +279,25 @@ pub fn coloring(style: &LayerStyle, layer: &Layer) -> Result<Coloring> {
         .collect();
     let present = values.iter().flatten().count();
     let numbers: Vec<f64> = values.iter().flatten().filter_map(|v| number(v)).collect();
-    let numeric = present > 0 && numbers.len() == present;
+    // Mostly numbers: classify them and show the rest as "no data". One stray "n/a" in a
+    // column of numbers must not turn a choropleth into hundreds of categories. Only real
+    // numbers count here: text that reads as a number ("1001", a postcode) is a category unless
+    // a numeric method is asked for.
+    let typed = values
+        .iter()
+        .flatten()
+        .filter(|v| v.is_number() && number(v).is_some())
+        .count();
+    let numeric = typed * 2 > present;
     let method = style.method.unwrap_or(if numeric {
         Method::Quantile
     } else {
         Method::Categories
     });
-    if method != Method::Categories && !numeric {
+    if method != Method::Categories && numbers.is_empty() {
         return Err(Error::Invalid(format!(
-            "render: layer `{}`: field `{field}` is not numeric in every feature, so it cannot \
-             be classified by `{}`; use \"method\": \"categories\"",
+            "render: layer `{}`: field `{field}` has no numeric values, so it cannot be \
+             classified by `{}`; use \"method\": \"categories\"",
             layer.id,
             if method == Method::Equal {
                 "equal"
@@ -289,6 +305,20 @@ pub fn coloring(style: &LayerStyle, layer: &Layer) -> Result<Coloring> {
                 "quantile"
             }
         )));
+    }
+    let not_numbers = present - numbers.len();
+    if method != Method::Categories && not_numbers > 0 {
+        let example = values
+            .iter()
+            .flatten()
+            .find(|v| number(v).is_none())
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        warnings.push(format!(
+            "layer `{}`: {not_numbers} of {present} values of `{field}` are not numbers \
+             (e.g. {example}); they are shown as \"no data\"",
+            layer.id
+        ));
     }
     let palette_name = style.palette.clone().unwrap_or_else(|| {
         if method == Method::Categories {
@@ -305,6 +335,7 @@ pub fn coloring(style: &LayerStyle, layer: &Layer) -> Result<Coloring> {
         ))
     })?;
     let missing = values.len() - present;
+    let numeric_missing = values.len() - numbers.len();
 
     if method == Method::Categories {
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -421,7 +452,7 @@ pub fn coloring(style: &LayerStyle, layer: &Layer) -> Result<Coloring> {
         field: field.clone(),
         uppers,
         classes,
-        no_data: no_data(missing),
+        no_data: no_data(numeric_missing),
     })
 }
 

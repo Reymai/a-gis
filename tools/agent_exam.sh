@@ -2,7 +2,8 @@
 # The agent exam of the spec: the five MVP scenarios through Claude Code with the A-GIS MCP
 # server connected, and nothing else. Each scenario runs in a fresh copy of testdata/riga
 # (without the references), with only the six `agis` tools and read-only file tools allowed,
-# so the agent has to solve it with the engine. The prompts give no hints about the tools.
+# so the agent has to solve it with the engine; the grader fails a scenario whose Read, Glob
+# or Grep calls leave its folder (the references are in the repository). The prompts give no hints about the tools.
 #
 #   tools/agent_exam.sh OUT_DIR [MODEL] [SCENARIO...]
 #

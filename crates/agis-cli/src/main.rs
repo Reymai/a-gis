@@ -113,10 +113,10 @@ enum Command {
     },
     /// Start the MCP server on standard input and output (for Claude Code and other agents)
     Mcp {
-        /// Folder the server may read and write; relative paths start here (default: the
-        /// current folder)
+        /// Folder the server may read and write; relative paths start here. Required, so the
+        /// server never gets the folder it happens to start in (often the home folder)
         #[arg(long, value_name = "DIR")]
-        root: Option<PathBuf>,
+        root: PathBuf,
         /// Refuse input larger than this many megabytes
         #[arg(long, value_name = "MB", default_value_t = agis_io::DEFAULT_MAX_BYTES >> 20)]
         max_mb: u64,
@@ -436,10 +436,6 @@ fn render(a: RenderArgs) -> agis_core::Result<Value> {
 fn main() -> ExitCode {
     let command = Cli::parse().command;
     if let Command::Mcp { root, max_mb } = command {
-        let root = match root {
-            Some(r) => r,
-            None => std::env::current_dir().unwrap_or_default(),
-        };
         let config = agis_mcp::Config {
             root,
             max_bytes: max_mb.saturating_mul(1 << 20),

@@ -101,6 +101,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "skrifa",
 ]
 
 [[package]]
