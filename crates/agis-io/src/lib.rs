@@ -97,11 +97,26 @@ pub fn open(path: &Path) -> Result<Layer> {
     open_with(path, &OpenOptions::default()).map(|o| o.layer)
 }
 
+/// Whether a file with the stem of `path` and extension `ext` exists, in lower or upper case
+/// (files from Windows often have `DATA.SHP`).
+fn has_sibling(path: &Path, ext: &str) -> bool {
+    [ext.to_lowercase(), ext.to_uppercase()]
+        .iter()
+        .any(|e| path.with_extension(e).exists())
+}
+
 /// The CRS in a `.prj` next to a CSV, as A-GIS and GDAL write it; not when the `.prj` belongs
 /// to a Shapefile of the same name.
 fn csv_prj(path: &Path, limits: ReadLimits, warnings: &mut Vec<String>) -> Result<Option<Crs>> {
     let prj = path.with_extension("prj");
-    if !prj.is_file() || path.with_extension("shp").exists() {
+    if !prj.is_file() {
+        return Ok(None);
+    }
+    if has_sibling(path, "shp") {
+        warnings.push(format!(
+            "`{}` belongs to the Shapefile of the same name, so it is not used for this CSV",
+            prj.display()
+        ));
         return Ok(None);
     }
     let wkt = String::from_utf8_lossy(&read_file(&prj, limits)?).into_owned();
@@ -304,6 +319,9 @@ pub struct Exported {
     /// How the layer was reprojected into `crs`, when it was.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transformation: Option<crs::Transformation>,
+    /// The CRS libraries and their versions, when the layer was reprojected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<&'static str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
@@ -440,13 +458,16 @@ fn encode(
             // CSV has no place for a CRS: a `.prj` next to it says it (GDAL reads it too),
             // unless that name belongs to a Shapefile.
             let prj = path.with_extension("prj");
+            let shapefile = has_sibling(path, "shp");
             match layer.crs {
-                Some(_) if path.with_extension("shp").exists() => warnings.push(format!(
+                Some(_) if shapefile => warnings.push(format!(
                     "`{}` belongs to a Shapefile, so the CRS of this CSV is not written; open it \
                      again with `crs` (CLI: --source-crs)",
                     prj.display()
                 )),
                 Some(c) => files.push((prj, crs::wkt(c)?.as_bytes().to_vec())),
+                // An old `.prj` would give this CSV a CRS it does not have.
+                None if !shapefile => stale.push(prj),
                 None => {}
             }
             files
@@ -484,6 +505,7 @@ fn encode(
         bytes: files.iter().map(|(_, b)| b.len() as u64).sum(),
         features: layer.features.len(),
         crs: layer.crs.map(|c| c.epsg),
+        engine: transformation.as_ref().map(|_| crs::ENGINE),
         transformation,
         warnings,
     };
@@ -502,17 +524,28 @@ fn rounding_warning(layer: &Layer, precision: u32) -> Option<String> {
         .enumerate()
         .filter_map(|(i, f)| {
             let g = f.geometry.as_ref()?;
-            if !matches!(g, G::Polygon(_) | G::MultiPolygon(_)) || !g.is_valid() {
+            if !matches!(g, G::Polygon(_) | G::MultiPolygon(_)) {
                 return None;
             }
+            // Rounding that moves no vertex cannot break anything: most layers stop here.
+            let mut moved = false;
             let mut rounded = g.clone();
             geom::try_map_coords(&mut rounded, &mut |c| {
-                c.x = format_geojson::round(c.x, Some(p));
-                c.y = format_geojson::round(c.y, Some(p));
+                let (x, y) = (
+                    format_geojson::round(c.x, Some(p)),
+                    format_geojson::round(c.y, Some(p)),
+                );
+                moved |= x != c.x || y != c.y;
+                (c.x, c.y) = (x, y);
                 Ok::<_, std::convert::Infallible>(())
             })
             .ok()?;
-            (!rounded.is_valid()).then_some(i)
+            if !moved {
+                return None;
+            }
+            // Only polygons that were valid and are not any more (two validity checks, when a
+            // `precision` is given and moves vertices).
+            (!rounded.is_valid() && g.is_valid()).then_some(i)
         })
         .collect();
     (!broken.is_empty()).then(|| {

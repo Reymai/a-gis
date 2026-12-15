@@ -125,7 +125,7 @@ pub const CATALOG: &[OpDoc] = &[
             ("field", "name of the new field (default area_m2)"),
             (
                 "geodesic",
-                "true to measure on the WGS84 ellipsoid in a projected CRS too (ground rather than grid area; default false)",
+                "true to measure on the WGS84 ellipsoid, between the vertices, in a projected CRS too (ellipsoidal rather than grid area; default false)",
             ),
         ],
         example: r#"{"op": "area", "input": "apkaimes", "as": "apkaimes_area"}"#,
@@ -138,7 +138,7 @@ pub const CATALOG: &[OpDoc] = &[
             ("field", "name of the new field (default length_m)"),
             (
                 "geodesic",
-                "true to measure on the WGS84 ellipsoid in a projected CRS too (default false)",
+                "true to measure on the WGS84 ellipsoid, between the vertices, in a projected CRS too (default false)",
             ),
         ],
         example: r#"{"op": "length", "input": "river", "as": "river_length"}"#,

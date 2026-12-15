@@ -339,7 +339,11 @@ pub(crate) fn distance(p: DistanceParams, ctx: &mut Ctx) -> Result<Layer> {
     ctx.info.insert(
         "measure".into(),
         serde_json::json!({
-            "method": format!("planar, in {}", crs_of(a)?),
+            "method": format!(
+                "planar, in {}: grid distance, which differs from the ellipsoidal one by the \
+                 scale of the projection",
+                crs_of(a)?
+            ),
             "accuracy": crate::util::MEASURE_ACCURACY,
         }),
     );
