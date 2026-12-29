@@ -140,10 +140,115 @@ fn errors_say_what_to_do() {
 }
 
 #[test]
-fn later_stages_exit_with_code_2() {
-    let out = agis(&["render", "x.geojson", "-o", "map.png"]);
-    assert_eq!(out.status.code(), Some(2));
-    assert!(stderr(&out).contains("stage 3"));
+fn renders_a_choropleth_from_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let joined = dir.path().join("joined.geojson");
+    let pipeline = dir.path().join("p.json");
+    std::fs::write(
+        &pipeline,
+        serde_json::json!({
+            "inputs": {"apkaimes": path("riga/apkaimes_lks92.shp"), "population": path("riga/apkaimes_population.csv")},
+            "steps": [{"op": "join_table", "input": "apkaimes", "table": "population", "on": "apkaime", "as": "joined"}],
+            "outputs": {"joined": joined.to_str().unwrap()}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    json(&["run", pipeline.to_str().unwrap()]);
+    let png = dir.path().join("map.png");
+    let args = [
+        "render",
+        joined.to_str().unwrap(),
+        &path("riga/daugava_ne10m.geojson"),
+        "--style",
+        r#"{"color_by": "population", "classes": 4, "palette": "blues"}"#,
+        "--style",
+        r##"{"stroke": "#3a7bd5"}"##,
+        "--extent",
+        "1",
+        "--title",
+        "Population",
+        "-o",
+        png.to_str().unwrap(),
+    ];
+    let answer = json(&args);
+    assert_eq!(answer["layers"][0]["classes"].as_array().unwrap().len(), 4);
+    assert_eq!(answer["crs"], 3059);
+    let bytes = std::fs::read(&png).unwrap();
+    assert_eq!(&bytes[1..4], b"PNG");
+    assert!(dir.path().join("map.svg").is_file());
+    // The map exists now: without --overwrite it is kept.
+    let out = agis(&args);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("already exists"), "{}", stderr(&out));
+}
+
+#[test]
+fn render_errors_say_what_to_fix() {
+    let out = agis(&[
+        "render",
+        &path("riga/depots_synthetic.csv"),
+        "-o",
+        "map.jpg",
+    ]);
+    assert!(
+        stderr(&out).contains("must end in .png"),
+        "{}",
+        stderr(&out)
+    );
+    let out = agis(&[
+        "render",
+        &path("riga/depots_synthetic.csv"),
+        "--style",
+        "fill=red",
+        "-o",
+        "map.png",
+    ]);
+    assert!(
+        stderr(&out).contains("not a JSON object"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+/// `agis mcp` speaks MCP on standard input and output.
+#[test]
+fn mcp_server_answers_on_stdio() {
+    use std::io::{BufRead, BufReader, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_agis"))
+        .args(["mcp", "--root", dir.path().to_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut send = |v: Value| writeln!(stdin, "{v}").unwrap();
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "test", "version": "0"}}}),
+    );
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    let init: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(init["result"]["serverInfo"]["name"], "a-gis", "{line}");
+    send(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    send(serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+    line.clear();
+    out.read_line(&mut line).unwrap();
+    let list: Value = serde_json::from_str(&line).unwrap();
+    let mut names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["export", "inspect", "open", "ops", "render", "run"]);
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
 }
 
 #[test]
@@ -363,4 +468,12 @@ fn fnv1a(bytes: &[u8]) -> String {
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
     format!("{h:016x}")
+}
+
+/// Review of #27: the server never takes the folder it starts in by default.
+#[test]
+fn mcp_needs_a_root() {
+    let out = agis(&["mcp"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("--root"), "{}", stderr(&out));
 }
