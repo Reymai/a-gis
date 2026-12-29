@@ -65,7 +65,7 @@ pub const CATALOG: &[OpDoc] = &[
     },
     OpDoc {
         name: "buffer",
-        does: "Area within a distance of each feature. Needs a CRS in metres.",
+        does: "Area within a distance of each feature. Needs a projected CRS in metres, not degrees or Web Mercator (EPSG:3857).",
         params: &[
             INPUT,
             (
@@ -119,13 +119,13 @@ pub const CATALOG: &[OpDoc] = &[
     },
     OpDoc {
         name: "area",
-        does: "Adds the area of each feature as a field: m² in a metric CRS, on the WGS84 ellipsoid for degrees.",
+        does: "Adds the area of each feature as a field: m² in a metric CRS, on the WGS84 ellipsoid for degrees and for Web Mercator (EPSG:3857), whose metres are stretched.",
         params: &[INPUT, ("field", "name of the new field (default area_m2)")],
         example: r#"{"op": "area", "input": "apkaimes", "as": "apkaimes_area"}"#,
     },
     OpDoc {
         name: "length",
-        does: "Adds the length of lines, or the perimeter of polygons, as a field (metres).",
+        does: "Adds the length of lines, or the perimeter of polygons, as a field: metres in a metric CRS, on the WGS84 ellipsoid for degrees and for Web Mercator (EPSG:3857).",
         params: &[INPUT, ("field", "name of the new field (default length_m)")],
         example: r#"{"op": "length", "input": "river", "as": "river_length"}"#,
     },

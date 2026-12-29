@@ -38,28 +38,75 @@ fn utm_for(layer: &Layer) -> Option<u32> {
     })
 }
 
-/// Distances in degrees mean nothing on the ground, so operations with a distance in metres
-/// refuse layers in a geographic CRS and say what to reproject to.
+/// Distances in degrees mean nothing on the ground, and Mercator metres are stretched by
+/// 1/cos(latitude) (×1.8 at Riga), so operations with a distance in metres refuse layers in a
+/// geographic or Mercator CRS and say what to reproject to.
 pub(crate) fn require_projected(layer: &Layer, param: &str) -> Result<()> {
-    if !is_geographic(layer)? {
+    let mercator = match layer.crs {
+        Some(c) => agis_io::crs::is_mercator(c)?,
+        None => false,
+    };
+    if !mercator && !is_geographic(layer)? {
         return Ok(());
     }
     let crs = layer
         .crs
         .map(|c| c.to_string())
         .unwrap_or_else(|| "degrees".into());
-    let suggestion = match utm_for(layer) {
-        Some(utm) if layer.bbox().is_some_and(|b| in_latvia(&b)) => {
+    // The UTM suggestion needs the layer in degrees.
+    let in_degrees = if mercator {
+        agis_io::reproject(layer, Crs::WGS84).ok().map(Cow::Owned)
+    } else {
+        Some(Cow::Borrowed(layer))
+    };
+    let suggestion = match in_degrees.as_deref().and_then(|l| Some((l, utm_for(l)?))) {
+        Some((l, utm)) if l.bbox().is_some_and(|b| in_latvia(&b)) => {
             "3059 (LKS-92 / Latvia TM)".to_string() + &format!(" or {utm} (its UTM zone)")
         }
-        Some(utm) => format!("{utm} (the UTM zone of its middle)"),
+        Some((_, utm)) => format!("{utm} (the UTM zone of its middle)"),
         None => "a projected CRS in metres".into(),
     };
+    let why = if mercator {
+        format!(
+            "a Mercator projection whose metres are stretched by 1/cos(latitude) (×1.8 at \
+             Riga), so `{param}` would not be ground metres"
+        )
+    } else {
+        format!("where `{param}` would be in degrees")
+    };
     Err(invalid(format!(
-        "layer `{}` is in {crs}, where `{param}` would be in degrees; reproject it first to a \
-         CRS in metres, for example {{\"op\": \"reproject\", \"input\": \"{}\", \"crs\": ...}} \
-         with {suggestion}",
+        "layer `{}` is in {crs}, {why}; reproject it first to a CRS in metres, for example \
+         {{\"op\": \"reproject\", \"input\": \"{}\", \"crs\": ...}} with {suggestion}",
         layer.id, layer.id
+    )))
+}
+
+/// A warning that `value` of `param` is in Mercator units when `crs` is a Mercator
+/// projection: on the ground it is shorter by cos(latitude) at the middle of `bbox`.
+pub(crate) fn mercator_units_warning(
+    crs: Option<Crs>,
+    bbox: Option<[f64; 4]>,
+    param: &str,
+    value: f64,
+) -> Result<Option<String>> {
+    let Some(c) = crs else { return Ok(None) };
+    if !agis_io::crs::is_mercator(c)? {
+        return Ok(None);
+    }
+    let ground = bbox.map(|[_, y0, _, y1]| {
+        // Latitude of the middle on the Web Mercator sphere.
+        let lat = ((y0 + y1) / 2.0 / 6_378_137.0).sinh().atan();
+        format!(
+            ", about {:.0} on the ground at {:.0}°",
+            value * lat.cos(),
+            lat.to_degrees()
+        )
+    });
+    Ok(Some(format!(
+        "{c} is a Mercator projection whose metres are stretched by 1/cos(latitude), so \
+         `{param}` {value} is {value} Mercator metres{}; reproject to a CRS in metres (3059 \
+         for Latvia) for ground units",
+        ground.unwrap_or_default()
     )))
 }
 
