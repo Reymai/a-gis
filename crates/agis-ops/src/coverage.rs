@@ -6,10 +6,10 @@
 //! once, with the topology-preserving simplifier over all arcs together (so arcs do not cross),
 //! and given back to both polygons. Nodes are arc ends, so they never move.
 
-use crate::simplify::simplify_lines;
+use crate::simplify::simplify_lines_keeping;
 use agis_core::geo_types::{Coord, Geometry, LineString, MultiPolygon, Polygon};
 use rstar::{AABB, RTree, RTreeObject};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 type Key = (u64, u64);
 
@@ -45,18 +45,24 @@ fn open_ring(r: &LineString<f64>) -> Vec<Coord<f64>> {
     v
 }
 
-/// Whether polygons of different features share vertices, as the parts of a coverage do.
+/// Whether polygons of different features share an edge (two consecutive vertices), as the
+/// parts of a coverage do. A single shared vertex (parcels touching at a corner, overlapping
+/// buffers) is not enough.
 pub(crate) fn shares_borders(geoms: &[Option<&Geometry<f64>>]) -> bool {
     let Some(polys) = polygons(geoms) else {
         return false;
     };
-    let mut owner: HashMap<Key, usize> = HashMap::new();
+    let mut owner: HashMap<(Key, Key), usize> = HashMap::new();
     for (i, mp) in polys.iter().enumerate() {
         let Some(mp) = mp else { continue };
         for p in &mp.0 {
             for r in std::iter::once(p.exterior()).chain(p.interiors()) {
-                for c in &r.0 {
-                    match owner.insert(key(*c), i) {
+                for w in r.0.windows(2) {
+                    let (a, b) = (key(w[0]), key(w[1]));
+                    if a == b {
+                        continue;
+                    }
+                    match owner.insert((a.min(b), a.max(b)), i) {
                         Some(j) if j != i => return true,
                         _ => {}
                     }
@@ -74,8 +80,8 @@ struct ArcUse {
 }
 
 /// Simplifies a polygon coverage with `tolerance`. Returns `None` when the geometries are not
-/// all polygons; otherwise the new geometries and the number of rings that collapsed and were
-/// kept as they were.
+/// all polygons; otherwise the new geometries and the number of rings that would have collapsed
+/// and were kept as they were, together with the borders they share.
 pub(crate) fn simplify(
     geoms: &[Option<&Geometry<f64>>],
     tolerance: f64,
@@ -120,7 +126,6 @@ pub(crate) fn simplify(
         let mut back = coords.clone();
         back.reverse();
         let mut bwd: Vec<Key> = back.iter().map(|c| key(*c)).collect();
-        let (mut back, mut bwd) = (back, std::mem::take(&mut bwd));
         if closed {
             // A ring without nodes: start both directions at the smallest vertex, so that the
             // same ring in another polygon (an island in a hole) is the same arc.
@@ -152,7 +157,7 @@ pub(crate) fn simplify(
     // Nodes, for all rings at once: a vertex where, along any ring, the set of rings changes,
     // or that a ring passes twice. Splitting every ring through it at the same vertex keeps a
     // border that one side digitised with an extra vertex as matching arcs on both sides.
-    let mut nodes: std::collections::HashSet<Key> = std::collections::HashSet::new();
+    let mut nodes: HashSet<Key> = HashSet::new();
     for r in &rings {
         let n = r.len();
         if n < 3 {
@@ -189,35 +194,59 @@ pub(crate) fn simplify(
         }
         ring_arcs.push(uses);
     }
-    let simplified = simplify_lines(arcs, tolerance);
-    let mut collapsed = 0;
-    let ring_out = |ri: usize, collapsed: &mut usize| -> LineString<f64> {
-        let mut out: Vec<Coord<f64>> = vec![];
-        for u in &ring_arcs[ri] {
-            let mut a = simplified[u.arc].clone();
-            if u.reversed {
-                a.reverse();
+    // A ring that would collapse keeps all its arcs as they are, and so do the neighbours that
+    // share them: both sides of a border stay equal. Keeping arcs changes what the simplifier
+    // may do with the arcs around them, so repeat until no other ring collapses. A ring whose
+    // arcs are all kept is its own (snapped) input, so this ends.
+    let mut keep: HashSet<usize> = HashSet::new();
+    let mut kept_rings: HashSet<usize> = HashSet::new();
+    let built = loop {
+        let simplified = simplify_lines_keeping(arcs.clone(), tolerance, &keep);
+        let built: Vec<Vec<Coord<f64>>> = (0..rings.len())
+            .map(|ri| {
+                let mut out: Vec<Coord<f64>> = vec![];
+                for u in &ring_arcs[ri] {
+                    let mut a = simplified[u.arc].clone();
+                    if u.reversed {
+                        a.reverse();
+                    }
+                    if !out.is_empty() {
+                        a.remove(0);
+                    }
+                    out.extend(a);
+                }
+                if out.first().map(|c| key(*c)) != out.last().map(|c| key(*c))
+                    && let Some(f) = out.first().copied()
+                {
+                    out.push(f);
+                }
+                out
+            })
+            .collect();
+        let mut more = false;
+        for (ri, out) in built.iter().enumerate() {
+            if ring_arcs[ri].is_empty() || out.len() >= 4 {
+                continue;
             }
-            if !out.is_empty() {
-                a.remove(0);
+            kept_rings.insert(ri);
+            for u in &ring_arcs[ri] {
+                more |= keep.insert(u.arc);
             }
-            out.extend(a);
         }
-        if out.first().map(|c| key(*c)) != out.last().map(|c| key(*c))
-            && let Some(f) = out.first().copied()
-        {
-            out.push(f);
+        if !more {
+            break built;
         }
-        if out.len() < 4 {
-            // Collapsed: keep the ring as it was.
-            *collapsed += 1;
+    };
+    let ring_out = |ri: usize| -> LineString<f64> {
+        if ring_arcs[ri].is_empty() {
+            // Empty or degenerate (fewer than 3 vertices): nothing to simplify.
             let mut r = rings[ri].clone();
             if let Some(f) = r.first().copied() {
                 r.push(f);
             }
             return LineString(r);
         }
-        LineString(out)
+        LineString(built[ri].clone())
     };
     let out = shape
         .iter()
@@ -226,11 +255,8 @@ pub(crate) fn simplify(
                 let polys: Vec<Polygon<f64>> = parts
                     .iter()
                     .map(|rs| {
-                        let ext = ring_out(rs[0], &mut collapsed);
-                        let holes = rs[1..]
-                            .iter()
-                            .map(|&h| ring_out(h, &mut collapsed))
-                            .collect();
+                        let ext = ring_out(rs[0]);
+                        let holes = rs[1..].iter().map(|&h| ring_out(h)).collect();
                         Polygon::new(ext, holes)
                     })
                     .collect();
@@ -242,7 +268,7 @@ pub(crate) fn simplify(
             })
         })
         .collect();
-    Some((out, collapsed))
+    Some((out, kept_rings.len()))
 }
 
 /// A segment of a ring, for finding the vertices of other rings that lie on it.
@@ -295,7 +321,12 @@ fn snap(rings: &mut [Vec<Coord<f64>>]) {
         for c in r {
             let env = AABB::from_corners([c.x - eps, c.y - eps], [c.x + eps, c.y + eps]);
             for s in tree.locate_in_envelope_intersecting(env) {
-                if s.ring == ri || key(s.a) == key(*c) || key(s.b) == key(*c) {
+                // A vertex at (or within float noise of) a segment's end is on the neighbouring
+                // segment too; inserting it would put it in the ring twice.
+                if s.ring == ri
+                    || (s.a.x - c.x).hypot(s.a.y - c.y) <= eps
+                    || (s.b.x - c.x).hypot(s.b.y - c.y) <= eps
+                {
                     continue;
                 }
                 let (dx, dy) = (s.b.x - s.a.x, s.b.y - s.a.y);

@@ -415,6 +415,18 @@ fn run_steps(pipeline: &Value, session: &mut Session, opts: &RunOptions) -> Resu
                 check["invalid"]["reason"].as_str().unwrap_or("")
             ));
         }
+        for (kind, what) in [
+            ("null", "without geometry"),
+            ("empty", "with empty geometry"),
+        ] {
+            if let Some(n) = check[kind]["count"].as_u64().filter(|n| *n > 0) {
+                warnings.push(format!(
+                    "input `{name}`: {n} feature(s) {what} (the first is feature {}); geometry \
+                     operations leave them out or keep them empty",
+                    check[kind]["first"]
+                ));
+            }
+        }
         let id = session.insert(opened.layer);
         names.insert(name.clone(), id);
     }

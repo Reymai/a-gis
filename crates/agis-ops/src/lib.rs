@@ -56,6 +56,13 @@ pub struct OpDoc {
 
 const INPUT: (&str, &str) = ("input", "layer to work on (required)");
 
+/// What the overlays say about the slivers they make (see `ops::overlay::report_slivers`).
+macro_rules! sliver_note {
+    () => {
+        " Thin, narrow pieces and holes it makes (slivers, usually from borders that almost match) are reported in `slivers`, not removed; in a geographic CRS the test works in degrees and is only rough."
+    };
+}
+
 /// Descriptions of every operation, in the order of [`OPS`].
 pub const CATALOG: &[OpDoc] = &[
     OpDoc {
@@ -104,11 +111,11 @@ pub const CATALOG: &[OpDoc] = &[
             ),
             (
                 "preserve_topology",
-                "keep rings from crossing (default true)",
+                "keep rings from crossing (default true; coverage simplification always does)",
             ),
             (
                 "coverage",
-                "keep borders shared by neighbouring polygons shared (default: true when they share any)",
+                "keep borders shared by neighbouring polygons shared (default: true when two features share an edge; neighbours digitised without common vertices need `coverage: true`)",
             ),
         ],
         example: r#"{"op": "simplify", "input": "apkaimes", "tolerance": 50, "as": "apkaimes_simple"}"#,
@@ -150,7 +157,10 @@ pub const CATALOG: &[OpDoc] = &[
     },
     OpDoc {
         name: "intersect",
-        does: "Pieces of each feature inside each overlapping polygon of `overlay`, with the fields of both.",
+        does: concat!(
+            "Pieces of each feature inside each overlapping polygon of `overlay`, with the fields of both.",
+            sliver_note!()
+        ),
         params: &[
             INPUT,
             ("overlay", "polygon layer (required)"),
@@ -161,13 +171,19 @@ pub const CATALOG: &[OpDoc] = &[
     },
     OpDoc {
         name: "difference",
-        does: "Each feature minus the polygons of `overlay`; features erased entirely are left out.",
+        does: concat!(
+            "Each feature minus the polygons of `overlay`; features erased entirely are left out.",
+            sliver_note!()
+        ),
         params: &[INPUT, ("overlay", "polygon layer to cut away (required)")],
         example: r#"{"op": "difference", "input": "apkaimes", "overlay": "shop_areas", "as": "far_from_shops"}"#,
     },
     OpDoc {
         name: "union",
-        does: "With `overlay`: every piece of both polygon layers, split where they overlap, with the fields of both. Without: one polygon of everything.",
+        does: concat!(
+            "With `overlay`: every piece of both polygon layers, split where they overlap, with the fields of both. Without: one polygon of everything.",
+            sliver_note!()
+        ),
         params: &[
             INPUT,
             ("overlay", "polygon layer (optional)"),
@@ -177,7 +193,10 @@ pub const CATALOG: &[OpDoc] = &[
     },
     OpDoc {
         name: "dissolve",
-        does: "Merges features with the same values of `by` (all features without it) into one; adds `count`.",
+        does: concat!(
+            "Merges features with the same values of `by` (all features without it) into one; adds `count`.",
+            sliver_note!()
+        ),
         params: &[
             INPUT,
             ("by", "field or list of fields to group by (optional)"),
@@ -186,7 +205,10 @@ pub const CATALOG: &[OpDoc] = &[
     },
     OpDoc {
         name: "clip",
-        does: "Keeps the parts of features inside the polygons of `mask`.",
+        does: concat!(
+            "Keeps the parts of features inside the polygons of `mask`.",
+            sliver_note!()
+        ),
         params: &[INPUT, ("mask", "polygon layer (required)")],
         example: r#"{"op": "clip", "input": "river", "mask": "apkaimes", "as": "river_in_riga"}"#,
     },

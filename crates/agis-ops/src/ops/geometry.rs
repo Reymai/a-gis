@@ -159,14 +159,9 @@ pub(crate) fn centroid(p: CentroidParams, ctx: &mut Ctx) -> Result<Layer> {
 pub(crate) struct SimplifyParams {
     input: String,
     tolerance: f64,
-    #[serde(default = "yes")]
-    preserve_topology: bool,
+    preserve_topology: Option<bool>,
     /// Keep borders shared by neighbouring polygons shared; by default when they share any.
     coverage: Option<bool>,
-}
-
-fn yes() -> bool {
-    true
 }
 
 pub(crate) fn simplify(p: SimplifyParams, ctx: &mut Ctx) -> Result<Layer> {
@@ -191,9 +186,15 @@ pub(crate) fn simplify(p: SimplifyParams, ctx: &mut Ctx) -> Result<Layer> {
             Some((out, collapsed)) => {
                 if collapsed > 0 {
                     ctx.warn(format!(
-                        "{collapsed} ring(s) would collapse at tolerance {tol} and were kept as \
-                         they were"
+                        "{collapsed} ring(s) would collapse at tolerance {tol}; they were kept as \
+                         they were, and so were the borders they share with neighbours"
                     ));
+                }
+                if p.preserve_topology == Some(false) {
+                    ctx.warn(
+                        "`preserve_topology: false` does not apply with `coverage`, which always \
+                         keeps topology; pass `coverage: false` for the plain simplification",
+                    );
                 }
                 ctx.info
                     .insert("coverage".into(), serde_json::Value::Bool(true));
@@ -224,7 +225,7 @@ pub(crate) fn simplify(p: SimplifyParams, ctx: &mut Ctx) -> Result<Layer> {
     }
     let simplified = par::map(&layer.features, |_, f| {
         f.geometry.as_ref().map(|g| {
-            if p.preserve_topology {
+            if p.preserve_topology.unwrap_or(true) {
                 tps::preserve_topology(g, tol)
             } else {
                 match g {

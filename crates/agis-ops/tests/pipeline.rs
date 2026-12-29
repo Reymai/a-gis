@@ -1099,3 +1099,235 @@ fn a_shapefile_and_a_csv_of_one_name_are_refused_up_front() {
     assert!(e.contains("x.prj"), "{e}");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+
+/// The rings of one polygon, in local coordinates; the first is the exterior.
+type Rings = Vec<Vec<(f64, f64)>>;
+
+/// A layer of polygons in LKS-92, given as rings of local coordinates (metres from a point in
+/// Riga): each feature is a list of polygons.
+fn coverage_layer(id: &str, features: Vec<Vec<Rings>>) -> Layer {
+    use agis_core::geo_types::{LineString, MultiPolygon, Polygon};
+    let ring = |r: &Vec<(f64, f64)>| {
+        LineString::from(
+            r.iter()
+                .map(|(x, y)| (506_000.0 + x, 312_000.0 + y))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let features = features
+        .into_iter()
+        .map(|parts| {
+            let polys: Vec<Polygon<f64>> = parts
+                .iter()
+                .map(|rs| Polygon::new(ring(&rs[0]), rs[1..].iter().map(ring).collect()))
+                .collect();
+            let geometry = if polys.len() == 1 {
+                Geometry::Polygon(polys.into_iter().next().unwrap())
+            } else {
+                Geometry::MultiPolygon(MultiPolygon(polys))
+            };
+            Feature {
+                geometry: Some(geometry),
+                properties: Map::new(),
+            }
+        })
+        .collect();
+    Layer {
+        id: id.into(),
+        crs: Some(Crs::LKS92),
+        features,
+    }
+}
+
+/// Simplifies `id` as a coverage and checks that the parts still tile their union: no overlaps
+/// (the areas add up) and no gaps (no new holes). Returns the answer.
+fn simplify_coverage(s: &mut Session, id: &str, tolerance: f64) -> Value {
+    use geo::Validation;
+    let answer = run(
+        s,
+        json!({"steps": [
+            {"op": "simplify", "input": id, "tolerance": tolerance, "coverage": true, "as": "c_simple"},
+            {"op": "area", "input": "c_simple", "as": "c_area"},
+            {"op": "dissolve", "input": "c_simple", "as": "c_all"},
+            {"op": "area", "input": "c_all", "as": "c_all_area"},
+            {"op": "dissolve", "input": id, "as": "c_before"}
+        ]}),
+    )
+    .unwrap();
+    assert_eq!(answer["layers"][0]["coverage"], true, "{answer}");
+    for f in &s.get("c_simple").unwrap().features {
+        let g = f.geometry.as_ref().unwrap();
+        assert!(geom::vertex_count(g) == 0 || g.is_valid(), "{g:?}");
+    }
+    let parts = total(s, "c_area", "area_m2");
+    let union = total(s, "c_all_area", "area_m2");
+    assert!((parts - union).abs() < 1e-6, "overlap: {parts} vs {union}");
+    assert_eq!(holes(s, "c_all"), holes(s, "c_before"), "gap");
+    answer
+}
+
+#[test]
+fn a_tiny_ring_survives_a_large_tolerance() {
+    // A 1 m square touching a 10 m one at a corner, at a tolerance of 5 m: its ring (one arc,
+    // from the corner back to it) keeps at least a triangle, and the coverage still tiles.
+    let big = vec![vec![(0., 0.), (10., 0.), (10., 10.), (0., 10.), (0., 0.)]];
+    let small = vec![vec![
+        (10., 10.),
+        (11., 10.),
+        (11., 11.),
+        (10., 11.),
+        (10., 10.),
+    ]];
+    let mut s = Session::new();
+    s.insert(coverage_layer("c", vec![vec![big], vec![small]]));
+    simplify_coverage(&mut s, "c", 5.0);
+    let out = &s.get("c_simple").unwrap().features;
+    assert!(geom::vertex_count(out[1].geometry.as_ref().unwrap()) >= 4);
+    // One shared corner is not a coverage: auto mode stays off.
+    let answer = run(
+        &mut s,
+        step(json!({"op": "simplify", "input": "c", "tolerance": 5, "as": "auto"})),
+    )
+    .unwrap();
+    assert!(answer["layers"][0].get("coverage").is_none(), "{answer}");
+}
+
+#[test]
+fn coverages_with_holes_islands_multipolygons_and_empties() {
+    // A: a square with a hole; B: the island filling the hole; C: two squares on A's right
+    // edge, as one multipolygon; D: an empty polygon. Borders have 0.2 m wiggles to remove.
+    let a = vec![
+        vec![
+            (0., 0.),
+            (5., 0.2),
+            (10., 0.),
+            (10., 2.),
+            (10., 8.),
+            (10., 10.),
+            (5., 9.8),
+            (0., 10.),
+            (0., 0.),
+        ],
+        vec![(4., 4.), (5., 4.2), (6., 4.), (6., 6.), (4., 6.), (4., 4.)],
+    ];
+    let b = vec![vec![
+        (4., 4.),
+        (5., 4.2),
+        (6., 4.),
+        (6., 6.),
+        (4., 6.),
+        (4., 4.),
+    ]];
+    let c = vec![
+        vec![vec![(10., 0.), (12., 0.), (12., 2.), (10., 2.), (10., 0.)]],
+        vec![vec![
+            (10., 8.),
+            (12., 8.),
+            (12., 10.),
+            (10., 10.),
+            (10., 8.),
+        ]],
+    ];
+    let mut s = Session::new();
+    let mut layer = coverage_layer("c", vec![vec![a], vec![b], c]);
+    layer.features.push(Feature {
+        geometry: Some(Geometry::Polygon(agis_core::geo_types::Polygon::new(
+            agis_core::geo_types::LineString(vec![]),
+            vec![],
+        ))),
+        properties: Map::new(),
+    });
+    s.insert(layer);
+    let answer = simplify_coverage(&mut s, "c", 0.5);
+    let w = answer["layers"][0]["warnings"].to_string();
+    assert!(!w.contains("collapse"), "{w}");
+    let out = &s.get("c_simple").unwrap().features;
+    // The wiggles are gone on both sides of the hole.
+    assert_eq!(geom::vertex_count(out[1].geometry.as_ref().unwrap()), 5);
+    assert!(matches!(out[2].geometry, Some(Geometry::MultiPolygon(_))));
+}
+
+#[test]
+fn coverage_simplification_needs_polygons_and_says_what_it_ignores() {
+    let mut s = example_session();
+    let e = run(
+        &mut s,
+        step(json!({"op": "simplify", "input": "shops", "tolerance": 5, "coverage": true, "as": "x"})),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("polygons only"), "{e}");
+    let answer = run(
+        &mut s,
+        step(json!({"op": "simplify", "input": "apkaimes", "tolerance": 5, "preserve_topology": false, "as": "y"})),
+    )
+    .unwrap();
+    assert!(
+        answer["layers"][0]["warnings"]
+            .to_string()
+            .contains("preserve_topology"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn long_narrow_features_are_not_slivers_but_thin_gaps_are() {
+    let mut s = Session::new();
+    let rect = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        vec![vec![vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]]]
+    };
+    // A 12 m × 1 km road, and a park of 1 km² with 81 holes, cut out of a big square.
+    let mut park = vec![vec![
+        (0., 2000.),
+        (1000., 2000.),
+        (1000., 3000.),
+        (0., 3000.),
+        (0., 2000.),
+    ]];
+    for i in 0..9 {
+        for j in 0..9 {
+            let (x, y) = (60. + 100. * i as f64, 2060. + 100. * j as f64);
+            park.push(vec![
+                (x, y),
+                (x, y + 40.),
+                (x + 40., y + 40.),
+                (x + 40., y),
+                (x, y),
+            ]);
+        }
+    }
+    s.insert(coverage_layer(
+        "things",
+        vec![rect(0., 0., 1000., 12.), vec![park]],
+    ));
+    s.insert(coverage_layer("all", vec![rect(-10., -10., 2000., 4000.)]));
+    let answer = run(
+        &mut s,
+        step(json!({"op": "intersect", "input": "things", "overlay": "all", "as": "i"})),
+    )
+    .unwrap();
+    assert!(answer["layers"][0].get("slivers").is_none(), "{answer}");
+
+    // Two squares 0.1 m apart, bridged above and below: dissolved, the gap is a thin hole.
+    s.insert(coverage_layer(
+        "gap",
+        vec![
+            rect(0., 0., 100., 100.),
+            rect(100.1, 0., 200., 100.),
+            rect(0., 100., 200., 110.),
+            rect(0., -10., 200., 0.),
+        ],
+    ));
+    let answer = run(
+        &mut s,
+        step(json!({"op": "dissolve", "input": "gap", "as": "d"})),
+    )
+    .unwrap();
+    let l = &answer["layers"][0];
+    assert_eq!(l["slivers"]["holes"], 1, "{answer}");
+    let w = l["warnings"].to_string();
+    assert!(
+        w.contains("sliver hole") && w.contains("check whether"),
+        "{w}"
+    );
+}

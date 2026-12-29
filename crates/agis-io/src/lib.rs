@@ -652,22 +652,54 @@ pub fn inspect(layer: &Layer) -> Value {
 /// and why. Research 05 §4 and §6: validity is an acceptance check, told up front.
 pub fn geometry_check(layer: &Layer) -> Value {
     use geo::Validation;
+    enum State {
+        Ok,
+        Null,
+        Empty,
+        Invalid(String),
+    }
+    let check = |f: &agis_core::Feature| match &f.geometry {
+        None => State::Null,
+        Some(g) if geom::vertex_count(g) == 0 => State::Empty,
+        Some(g) => match g.check_validation() {
+            Ok(()) => State::Ok,
+            Err(e) => State::Invalid(e.to_string()),
+        },
+    };
+    // Validation is the slow part of opening a large layer: spread it over a few threads, in
+    // chunks that keep the feature order.
+    let features = &layer.features;
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(8)
+        .min(features.len() / 4_096)
+        .max(1);
+    let states: Vec<State> = if threads == 1 {
+        features.iter().map(check).collect()
+    } else {
+        let chunk = features.len().div_ceil(threads);
+        std::thread::scope(|s| {
+            let parts: Vec<_> = features
+                .chunks(chunk)
+                .map(|part| s.spawn(move || part.iter().map(check).collect::<Vec<_>>()))
+                .collect();
+            parts
+                .into_iter()
+                .flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                .collect()
+        })
+    };
     let (mut null, mut empty, mut invalid) = (vec![], vec![], vec![]);
     let mut reason = None;
-    for (i, f) in layer.features.iter().enumerate() {
-        let Some(g) = &f.geometry else {
-            null.push(i);
-            continue;
-        };
-        if geom::vertex_count(g) == 0 {
-            empty.push(i);
-            continue;
-        }
-        if let Err(e) = g.check_validation() {
-            if reason.is_none() {
-                reason = Some(e.to_string());
+    for (i, st) in states.into_iter().enumerate() {
+        match st {
+            State::Ok => {}
+            State::Null => null.push(i),
+            State::Empty => empty.push(i),
+            State::Invalid(e) => {
+                reason.get_or_insert(e);
+                invalid.push(i);
             }
-            invalid.push(i);
         }
     }
     let part = |v: &[usize]| {
