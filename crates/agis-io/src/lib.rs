@@ -266,6 +266,13 @@ pub struct Exported {
     pub warnings: Vec<String>,
 }
 
+/// Writes files that belong together (a map's PNG and SVG) under the same rules as `export`:
+/// checked against `policy` first, written under temporary names, then moved into place.
+/// Returns the bytes written.
+pub fn write_files(files: &[(PathBuf, Vec<u8>)], policy: &WritePolicy) -> Result<u64> {
+    output::write_files(files, &[], policy)
+}
+
 /// Writes a layer to `path` in the format given by the extension, in `crs` (reprojecting when
 /// it differs from the layer's). Refuses to overwrite. Returns the bytes written.
 pub fn export(layer: &Layer, path: &Path, crs: Option<Crs>) -> Result<u64> {

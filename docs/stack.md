@@ -24,7 +24,11 @@ Apache-2.0, BSD, Zlib, Unicode, CC0. `deny.toml` keeps it that way in CI.
 | GeoParquet (stage 4) | `geoarrow` / `geoparquet` | 0.10.0 | MIT OR Apache-2.0 | 2026-11 | 1.95 | Pulls Arrow and Parquet: measure binary size first |
 | Rendering | `resvg` / `usvg` | 0.51.0 | Apache-2.0 OR MIT | 2026-12 | 1.89 | |
 | Rasteriser | `tiny-skia` | 0.12.0 | BSD-3-Clause | 2026-02 | — | |
-| MCP | `rmcp` | 3.13.0 | Apache-2.0 | 2026-12 | 1.88 | Official SDK. Apache-2.0 only: keep its NOTICE when shipping binaries |
+| MCP | `rmcp` | 3.13.0 | Apache-2.0 | 2026-12 | 1.88 | Official SDK. Apache-2.0 only: binaries ship [NOTICE.md](../NOTICE.md) (rmcp has no NOTICE file of its own, so the licence text and copyright line go there). Built without default features: `chrono` (default) has RUSTSEC-2026-0543 |
+| Tool schemas | `schemars` | 1.2 | MIT | — | — | The parameter schemas of the MCP tools; the version rmcp uses |
+| Async runtime | `tokio` | 1.54 | MIT | — | — | MCP server only (stdio, blocking calls on a thread pool) |
+| Base64 | `base64` | 0.23 | MIT OR Apache-2.0 | — | — | The map PNG in MCP answers |
+| Map font | Noto Sans Regular | Noto 2.x | SIL OFL 1.1 | — | — | Not a crate: embedded in `agis-render` (`fonts/`), subset by `tools/subset_font.sh` to 185 KB. The OFL allows bundling in software; the licence ships in NOTICE.md |
 | CLI | `clap` | 4.6.10 | MIT OR Apache-2.0 | 2026-11 | 1.85 | |
 | JSON | `serde` / `serde_json` | 1.0.230 / 1.0.157 | MIT OR Apache-2.0 | 2026-12 | 1.71 | |
 | Rare formats (option) | `gdal` | 0.19.0 | MIT | 2025-12 | 1.80 | Last release a year ago; C GDAL is MIT |

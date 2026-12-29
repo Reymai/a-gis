@@ -1,0 +1,99 @@
+---
+source: crates/agis-mcp/tests/tools.rs
+expression: inspect
+---
+{
+  "id": "population",
+  "features": 58,
+  "geometry_types": {
+    "None": 58
+  },
+  "crs": null,
+  "bbox": null,
+  "fields": [
+    {
+      "name": "apkaime",
+      "type": "string"
+    },
+    {
+      "name": "population",
+      "type": "integer"
+    }
+  ],
+  "samples": [
+    {
+      "properties": {
+        "apkaime": "Atgāzene",
+        "population": 1322
+      },
+      "geometry": null
+    },
+    {
+      "properties": {
+        "apkaime": "Avoti",
+        "population": 16693
+      },
+      "geometry": null
+    },
+    {
+      "properties": {
+        "apkaime": "Beberbeķi",
+        "population": 620
+      },
+      "geometry": null
+    },
+    {
+      "properties": {
+        "apkaime": "Berģi",
+        "population": 2684
+      },
+      "geometry": null
+    },
+    {
+      "properties": {
+        "apkaime": "Bieriņi",
+        "population": 7778
+      },
+      "geometry": null
+    }
+  ],
+  "field_stats": [
+    {
+      "name": "apkaime",
+      "type": "string",
+      "nulls": 0,
+      "distinct": 58,
+      "top": [
+        {
+          "value": "Atgāzene",
+          "count": 1
+        },
+        {
+          "value": "Avoti",
+          "count": 1
+        },
+        {
+          "value": "Beberbeķi",
+          "count": 1
+        },
+        {
+          "value": "Berģi",
+          "count": 1
+        },
+        {
+          "value": "Bieriņi",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "population",
+      "type": "integer",
+      "nulls": 0,
+      "distinct": 58,
+      "min": 72.0,
+      "max": 51452.0,
+      "mean": 10199.206896551725
+    }
+  ]
+}
