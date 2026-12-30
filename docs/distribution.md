@@ -81,8 +81,8 @@ Silicon Mac and run `tools/smoke_test.sh path/to/agis` before publishing the dra
 
 ## npm packages and the plugin
 
-The release workflow also packs the five archives into six npm packages: `a-gis` (a small Node
-launcher) and one `@a-gis/<platform>` package per binary, picked by npm through `os` and `cpu`. It
+The release workflow also packs the five archives into six npm packages: `@a-gis/cli` (a small
+Node launcher) and one `@a-gis/<platform>` package per binary, picked by npm through `os` and `cpu`. It
 installs them on Linux (x86_64 and arm64), Windows and Intel macOS with `tools/test_npm.sh`, and
 attaches them to the draft release together with `plugin-package-lock.json`, the plugin's lockfile
 with the hashes of exactly these files. macOS arm64 is not covered by that test.
@@ -93,14 +93,21 @@ npm. Until it does, the plugin installs but its server does not start.
 
 Publishing is done by a person, once the draft release is checked:
 
-1. The version is the same in `Cargo.toml`, `plugin/package.json` (twice) and
-   `plugin/.claude-plugin/plugin.json`; `tools/build_npm.py` refuses anything else.
-2. Download the `a-gis-*.tgz` files from the release and publish **these files**, never a new pack
+1. Download the `a-gis-*.tgz` files from the release and publish **these files**, never a new pack
    of the sources, or the hashes in the lockfile will not match: first the five platform packages,
-   then `a-gis-X.Y.Z.tgz`, each with `npm publish FILE.tgz --access public`. The `@a-gis` scope needs
-   an npm organisation of that name.
-3. Commit `plugin-package-lock.json` as `plugin/package-lock.json`. From then on
-   `/plugin install a-gis --marketplace Reymai/a-gis` works.
+   then `a-gis-cli-X.Y.Z.tgz`, each with `npm publish FILE.tgz --access public`. The `@a-gis` scope needs
+   an npm organisation of that name. A pre-release version also needs `--tag next`.
+2. Run `tools/pin_plugin.py plugin-package-lock.json` with that file of the release, delete the
+   "not yet" notes in `README.md` and `plugin/README.md`, and merge the change. From then on `/plugin install a-gis --marketplace Reymai/a-gis` works.
+
+Do not bump the versions in `plugin/` with the one in `Cargo.toml`. Claude Code serves `plugin/` from
+`main`, and skips the packages when `package.json` and the lockfile disagree. So the plugin stays at
+the last published version (0.0.0: none yet) until step 2 moves it, and CI checks that its files agree.
+
+The main package is not called `a-gis`, because npm
+[refuses](https://blog.npmjs.org/post/168978377570/new-package-moniker-rules) a new name that differs from
+an existing one (`agis`) only in punctuation. Scoped names are exempt. Create the `a-gis` organisation
+before the docs that name these packages are merged, so that nobody else can take the scope.
 
 The first publish has to be by hand: npm's trusted publishing (from GitHub Actions, without a
 token) is set per package, and the package has to exist first. For the directory the plugin still

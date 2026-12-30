@@ -8,7 +8,8 @@
 #   tools/agent_exam.sh OUT_DIR [MODEL] [SCENARIO...]
 #
 # With AGIS_PLUGIN=DIR the server and the gis-method skill come from the installed plugin in DIR
-# (its node_modules in place) instead of --mcp-config.
+# (its node_modules in place) instead of --mcp-config. Your own MCP servers are then visible to the
+# agent too, though not allowed.
 #
 # Needs `claude` (Claude Code) logged in, and a release build: cargo build --release -p agis-cli.
 # Writes OUT_DIR/sN/ (the folder the agent worked in, with its files and maps) and
@@ -24,6 +25,7 @@ scenarios=("$@")
 repo=$(cd "$(dirname "$0")/.." && pwd)
 agis="$repo/target/release/agis"
 [[ -n "${AGIS_PLUGIN:-}" || -x "$agis" ]] || { echo "build first: cargo build --release -p agis-cli" >&2; exit 1; }
+[[ -z "${AGIS_PLUGIN:-}" ]] || AGIS_PLUGIN=$(cd "$AGIS_PLUGIN" && pwd)
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 

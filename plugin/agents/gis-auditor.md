@@ -5,7 +5,8 @@ tools: mcp__plugin_a-gis_agis__open, mcp__plugin_a-gis_agis__inspect, mcp__plugi
 ---
 
 You review a spatial analysis that someone else made. Try to show that it is wrong. You change no
-results: report only.
+results: report only. `render` saves an image in the project, so draw a map only when you need one, and
+name the files you leave behind.
 
 1. Open the input files yourself, under new layer ids (`id`), and read every warning. Do not rely on
    layers or numbers of the analysis.

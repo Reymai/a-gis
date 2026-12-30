@@ -4,7 +4,7 @@
 Usage: tools/build_npm.py DIST OUT
 
 DIST holds the five archives of tools/package_release.sh. OUT gets one .tgz per platform
-(@a-gis/linux-x64, ...), a-gis-VERSION.tgz with the launcher, and plugin-package-lock.json, which
+(@a-gis/linux-x64, ...), a-gis-cli-VERSION.tgz with the launcher, and plugin-package-lock.json, which
 pins exactly these files: publish them as they are (`npm publish FILE.tgz`), never packed again.
 """
 
@@ -22,6 +22,8 @@ import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 REGISTRY = "https://registry.npmjs.org"
+# Not `a-gis`: npm refuses new names that differ from an existing one (`agis`) only in punctuation.
+MAIN = "@a-gis/cli"
 # npm name -> (Rust target, os, cpu)
 PLATFORMS = {
     "darwin-arm64": ("aarch64-apple-darwin", "darwin", "arm64"),
@@ -66,10 +68,6 @@ def main():
     version = re.search(r'^version = "(.*)"', (ROOT / "Cargo.toml").read_text(), re.M).group(1)
 
     plugin = json.loads((ROOT / "plugin/package.json").read_text())
-    manifest = json.loads((ROOT / "plugin/.claude-plugin/plugin.json").read_text())
-    found = {plugin["version"], plugin["dependencies"]["a-gis"], manifest["version"], version}
-    if len(found) > 1:
-        sys.exit(f"versions differ between Cargo.toml and plugin/: {sorted(found)}")
 
     common = {
         "version": version,
@@ -93,31 +91,34 @@ def main():
             binary.chmod(0o755)
             name = f"@a-gis/{platform}"
             (folder / "README.md").write_text(
-                f"# {name}\n\nThe native binary of [a-gis](https://www.npmjs.com/package/a-gis) for "
-                f"{system} {cpu}. Install `a-gis`, not this package.\n", encoding="utf-8")
+                f"# {name}\n\nThe native binary of [@a-gis/cli](https://www.npmjs.com/package/@a-gis/cli) for "
+                f"{system} {cpu}. Install `@a-gis/cli`, not this package.\n", encoding="utf-8")
             package = {"name": name, "description": f"A-GIS binary for {system} {cpu}", **common,
                        "os": [system], "cpu": [cpu], "preferUnplugged": True,
                        "publishConfig": {"access": "public"}}
             write_json(folder / "package.json", package)
             packages[name] = locked(name, pack(folder, out), package)
 
-        main_folder = tmp / "a-gis"
+        main_folder = tmp / "cli"
         shutil.copytree(ROOT / "npm", main_folder)
         shutil.copy(ROOT / "LICENSE", main_folder)
         package = {
-            "name": "a-gis",
+            "name": MAIN,
             "description": "Headless GIS engine for AI agents: MCP server and CLI",
             **common,
             "keywords": ["gis", "mcp", "geojson", "shapefile", "map", "agent"],
             "main": "index.js",
-            "bin": {"a-gis": "cli.js", "agis": "cli.js"},
+            "bin": {"agis": "cli.js"},
+            "publishConfig": {"access": "public"},
             "engines": {"node": ">=18"},
             "optionalDependencies": {name: version for name in sorted(packages)},
         }
         write_json(main_folder / "package.json", package)
-        packages["a-gis"] = locked("a-gis", pack(main_folder, out), package)
+        packages[MAIN] = locked(MAIN, pack(main_folder, out), package)
 
-    root = {key: plugin[key] for key in ("name", "version", "license", "dependencies")}
+    # plugin/ itself still names the last published version: tools/pin_plugin.py moves it.
+    root = {"name": plugin["name"], "version": version, "license": plugin["license"],
+            "dependencies": {MAIN: version}}
     write_json(out / "plugin-package-lock.json", {
         "name": plugin["name"],
         "version": version,

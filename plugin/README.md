@@ -5,11 +5,14 @@ example: "Which of these addresses are in each delivery zone? Make a map."
 
 ## Install
 
+**Not yet:** the npm packages it needs are not published. Until then, build the server from source:
+see [With Claude Code](https://github.com/Reymai/a-gis#with-claude-code).
+
 ```
 /plugin install a-gis --marketplace Reymai/a-gis
 ```
 
-You need [Node.js](https://nodejs.org) 18 or later, with `npm`, on your `PATH`. Claude Code does
+You need Claude Code 2.1.275 or later and [Node.js](https://nodejs.org) 18 or later, with `npm`, on your `PATH`. Claude Code does
 not bring it. Without Node.js, use the binary from the
 [releases](https://github.com/Reymai/a-gis/releases) and `claude mcp add` instead.
 
@@ -25,11 +28,12 @@ not bring it. Without Node.js, use the binary from the
 
 ## What it runs, reads and sends
 
-- Installing the plugin downloads the packages `a-gis` and one `@a-gis/...` binary for your
+- Installing the plugin downloads the packages `@a-gis/cli` and one `@a-gis/...` binary for your
   platform from the npm registry, at the versions pinned in `package-lock.json`. No install scripts
   run.
 - The server is that native binary. It runs on your computer, reads and writes files only inside
-  the project folder, and never overwrites a file unless told to.
+  the folder you started Claude Code in, and never overwrites a file unless told to. It does not
+  start in your home folder.
 - The server makes no network connections. Claude sees the summaries, sample rows and map images
   that the tools return, as with any tool.
 

@@ -1,7 +1,7 @@
 {
   "name": "a-gis",
   "displayName": "A-GIS",
-  "version": "0.0.1",
+  "version": "0.0.0",
   "description": "Spatial analysis and maps from GeoJSON, CSV and Shapefiles: a native GIS engine as a local MCP server, and a GIS method the agent follows",
   "author": { "name": "Raimonds Makars", "url": "https://github.com/Reymai" },
   "homepage": "https://github.com/Reymai/a-gis",

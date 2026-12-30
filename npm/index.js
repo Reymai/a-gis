@@ -2,6 +2,8 @@
 // Finds the native `agis` binary of this platform and runs it. The binary comes from one of the
 // @a-gis/* packages, which npm picks by `os` and `cpu`; there is no install script.
 
+const { accessSync, constants } = require("node:fs");
+
 const PLATFORMS = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64"];
 
 /** Absolute path of the binary; throws an error that says what to do when there is none. */
@@ -12,12 +14,20 @@ function binaryPath() {
       "Build it from source: https://github.com/Reymai/a-gis");
   }
   const file = process.platform === "win32" ? "agis.exe" : "agis";
+  let binary;
   try {
-    return require.resolve(`@a-gis/${platform}/${file}`);
+    binary = require.resolve(`@a-gis/${platform}/${file}`);
   } catch {
     throw new Error(`The package @a-gis/${platform} is not installed. ` +
-      "Install a-gis again, without --omit=optional.");
+      "Install @a-gis/cli again, without --omit=optional.");
   }
+  // Checked here because a failed execve kills Node instead of throwing.
+  try {
+    accessSync(binary, constants.X_OK);
+  } catch (error) {
+    throw new Error(`Cannot start ${binary}: ${error.message}`);
+  }
+  return binary;
 }
 
 /** Runs `agis` with these arguments in place of this process, or as a child where it must. */

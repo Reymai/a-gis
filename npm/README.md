@@ -5,14 +5,14 @@ It reads GeoJSON, CSV and Shapefiles, reprojects, runs spatial operations and dr
 QGIS or GDAL.
 
 ```sh
-npx a-gis open data.geojson
-npx a-gis --help
+npx @a-gis/cli open data.geojson
+npx @a-gis/cli --help
 ```
 
 As an MCP server for Claude Code (it reads and writes files only inside `--root`):
 
 ```sh
-claude mcp add agis -- npx -y a-gis mcp --root /path/to/your/data
+claude mcp add agis -- npx -y @a-gis/cli mcp --root /path/to/your/data
 ```
 
 npm installs only the binary of your platform: macOS (arm64, x64), Linux (arm64, x64, any
