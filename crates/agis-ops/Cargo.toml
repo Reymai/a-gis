@@ -24,5 +24,9 @@ crs-definitions.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 
+# So that the benchmark measures the allocator of the shipped musl binary.
+[target.'cfg(target_env = "musl")'.dev-dependencies]
+mimalloc.workspace = true
+
 [lints]
 workspace = true

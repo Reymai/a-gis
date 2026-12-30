@@ -1,7 +1,7 @@
 # Distribution and packaging
 
-Decided in December 2026. Tracked in #25 (distribution stage, after stage 3 #11). Nothing here is
-built yet: it all wraps the stage 3 MCP server.
+Decided in December 2026. Tracked in #25 (distribution stage, after stage 3 #11). Built so far: the
+release binaries (`.github/workflows/release.yml`). The plugin, npm and Homebrew are not.
 
 ## Goal
 
@@ -48,8 +48,8 @@ must work without a `postinstall` step, and the plugin needs `package.json` plus
 pins every platform package. `.mcp.json` has no per-platform command, so a small launcher picks
 the installed binary.
 
-Alternative to compare in the spike (#19): a plugin's `mcpServers` can point at a `.mcpb` bundle
-that carries all platform binaries.
+The alternative, `mcpServers` pointing at a `.mcpb` bundle, was compared in the spike and lost: see
+the results below.
 
 ### 4. WASM: not now
 
@@ -57,24 +57,52 @@ Kept as a possible no-signing fallback for a one-click macOS `.mcpb`. Expected c
 1.2-2× slower, awkward multithreading, cold start of tens of ms instead of a few. If we ever build
 it, benchmark it against the native build and publish both numbers.
 
-## Assumptions still to verify
+## Release binaries
 
-Spike #19 lists what was confirmed from official docs on 14.12.2026 and what still needs a test on
-a Mac and a Windows machine: how Claude Desktop treats native binaries in a `.mcpb` (Gatekeeper
-quarantine after a browser download, SmartScreen), whether npm- and Homebrew-installed binaries are
-free of the quarantine flag, and the SignPath questions.
+A tag `vX.Y.Z` (equal to the version in `Cargo.toml`) builds five targets: Linux x86_64 and arm64
+(static musl), macOS arm64 and x86_64, Windows x86_64 (static C runtime). Each binary must stay
+under 10 MB and pass `tools/smoke_test.sh` on its own platform; the Linux ones also run in clean
+Alpine and Debian containers. The archives carry the binary, README, LICENSE, NOTICE.md and the
+licence texts of every linked crate. The workflow attaches `SHA256SUMS` and a build provenance
+attestation (`gh attestation verify FILE --repo Reymai/a-gis`) and leaves a **draft** release:
+publishing it is a person's click.
+
+## Spike results (#19, 30.12.2026)
+
+Tested on macOS 27.0.1 (Apple M1) with Claude Code 2.1.294, and on Linux with Claude Code 2.1.358.
+
+| Assumption | Result |
+|---|---|
+| The linker signs `aarch64-apple-darwin` binaries ad hoc | Held, also after `strip = true` |
+| A `lipo` universal binary runs without signing again | Partly: it runs, but an x86_64 half without a signature fails `codesign --verify --strict` until `codesign -f -s -`. The x86_64 half was a C program, not Rust. We ship two separate binaries instead |
+| A binary installed by `npm i` has no quarantine flag | Held, even when the downloaded `.tgz` has the flag |
+| A binary installed by a Homebrew formula has no quarantine flag | Held (own tap, `/opt/homebrew`, archive from `file://`). Homebrew 7 ignores taps that are not trusted; installing by the full name `user/tap/formula` added the trust |
+| Gatekeeper blocks a quarantined unsigned binary | Held: a dialog, and the process is killed. An archive downloaded in a browser is therefore not an install path for macOS; `spctl --assess` rejects the binary with or without the flag, so it proves nothing |
+| Claude Code installs only the matching npm platform package | Held on Linux, from a git marketplace and a local registry: one platform package, 8.8 MB in the plugin cache, server connected. `file:` dependencies are skipped, so a test needs a registry; a marketplace given as a local path gets no install |
+| `node` is on the `PATH` of Claude Code users | **Not guaranteed.** The native installer does not bring it. Without it the server does not start (`ENOENT`), and without `npm` the packages are not installed |
+| The Node launcher adds a few ms | **Did not hold:** `agis --version` takes about 28 ms instead of 2 ms on Linux, 38 ms instead of 4 ms on the Mac (a hello-world binary). Once per session, and still under the 50 ms target |
+| `mcpServers` can point at a `.mcpb` | Works in Claude Code, without `node`. But the directory's [checklist](https://claude.com/docs/plugins/pre-submission-checklist.md) blocks a bundle fetched from a URL, and holds one inside the plugin for a reviewer; files over 5 MiB stop validation, and one platform is already 3.8 MB compressed |
+
+**Layout chosen for the plugin (#20): npm platform packages.** The directory holds a plugin with a
+lockfile for a reviewer too, but nothing blocks it. Its README has to name Node.js as a requirement
+and give the Homebrew or archive route for people without it.
+
+Not tested: a `.mcpb` downloaded with a browser and installed in Claude Desktop (macOS and Windows,
+quarantine and SmartScreen), a Homebrew binary started from `claude_desktop_config.json`, Cowork,
+Homebrew on an Intel Mac, and the SignPath questions. Only the Homebrew and `claude_desktop_config.json` test
+matters for v0.1, because standalone `.mcpb` bundles are not a channel.
 
 ## Conflicts with the current code and CI
 
-Found while folding this plan in. Each is assigned to an issue.
+Found while folding this plan in. Each is assigned to an issue; the ones marked done are settled.
 
 | What | Where | Why it conflicts | Issue |
 |---|---|---|---|
-| Release profile optimises for size (`opt-level = "z"`) | `Cargo.toml` | The native build is meant to be the fast one. Measure `opt-level = 3` against the 10 MB limit and the benchmarks before the first release | #21 |
-| `publish = false` for the whole workspace | `Cargo.toml` | `cargo install a-gis` needs the crates on crates.io (`a-gis` and the `agis-*` names were free on 14.12.2026) | #21 |
-| The `agis` binary does not link `agis-mcp` | `crates/agis-cli` | The plugin, Homebrew and npm all start one binary; it needs an `agis mcp` subcommand (stage 3) | #11 |
-| CI builds host targets only, with no release workflow | `.github/workflows/ci.yml` | No musl, Intel macOS or ARM Linux builds; the size check measures the glibc build, not what ships. GitHub's macOS runners often fail to start (December 2026), so macOS release builds may need cross-compiling | #21 |
-| musl's allocator is slow under many threads | stage 2 spatial join (4 threads, `tokio` multithreaded runtime) | The static Linux build could lose the speed we market; benchmark it, maybe switch to `mimalloc` | #21 |
+| Release profile optimises for size (`opt-level = "z"`) | `Cargo.toml` | Done: `z` stays. `3` gives 12.3 MB, over the limit; numbers in `docs/stack.md` | #21 |
+| `publish = false` for the whole workspace | `Cargo.toml` | `cargo install a-gis` needs the crates on crates.io (`a-gis` and the `agis-*` crate names were free on 30.12.2026). `agis-io/build.rs` reads the workspace `Cargo.lock`, which a published crate does not have | #21 |
+| The `agis` binary does not link `agis-mcp` | `crates/agis-cli` | Done in stage 3: `agis mcp` | #11 |
+| CI builds host targets only, with no release workflow | `.github/workflows/` | Done: `release.yml`, and the size check and benchmark in `ci.yml` measure the musl build | #21 |
+| musl's allocator is slow under many threads | stage 2 spatial join (4 threads) | Done: it was about 6× slower, so the musl build uses `mimalloc` | #21 |
 | Stage 5 keeps a commercial licence as a hypothesis | #14 | SignPath Foundation forbids commercial dual licensing; a proprietary cloud server must be a separate project | #14, #24 |
 | `deny.toml` allows CC0-1.0 (`crs-definitions`) | `deny.toml` | CC0 is not OSI-approved; ask SignPath whether a public-domain data crate counts | #19, #24 |
 | Launch plans a one-command install on Windows | #12 | v0.1 Windows binaries will be unsigned (SignPath wants an existing release first), so SmartScreen will warn | #12, #24 |

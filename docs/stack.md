@@ -33,19 +33,37 @@ Apache-2.0, BSD, Zlib, Unicode, CC0. `deny.toml` keeps it that way in CI.
 | JSON | `serde` / `serde_json` | 1.0.230 / 1.0.157 | MIT OR Apache-2.0 | 2026-12 | 1.71 | |
 | Rare formats (option) | `gdal` | 0.19.0 | MIT | 2025-12 | 1.80 | Last release a year ago; C GDAL is MIT |
 | Fallback geometry (option) | `geos` | 11.3.1 | MIT | 2026-09 | 1.65 | **C GEOS is LGPL-2.1**: fine as a dynamically linked option, not in the default binary |
+| Allocator (musl only) | `mimalloc` | 3.7.3 | MIT | 2026 | 1.65 | Global allocator of the static Linux build; C code, so that target needs `musl-gcc`. See the table below |
 | Snapshots | `insta` | 1.49.0 | Apache-2.0 | 2026-10 | 1.66 | dev only |
 | Property tests | `proptest` | 1.12.0 | MIT OR Apache-2.0 | 2026-10 | 1.88 | dev only |
 
 ## Distribution (after stage 3)
 
-Plan and reasoning: [distribution.md](distribution.md). Nothing below is in the build yet.
+Plan and reasoning: [distribution.md](distribution.md). The release binaries are built by `.github/workflows/release.yml`; the rest is not built yet.
 
 | Channel | Tool or service | Cost | Notes |
 |---|---|---|---|
 | Claude Code plugin | `.claude-plugin/plugin.json`, `.mcp.json`, skill, optional subagent | Free | No top-level `bin/` (claude.ai and Cowork refuse it). Target: the Claude plugin directory, which no longer accepts standalone MCPB |
 | npm | One package per platform as `optionalDependencies` (esbuild / Biome pattern) | Free | No `postinstall`: Claude Code installs plugin dependencies with `--ignore-scripts` |
-| Linux | `x86_64` / `aarch64-unknown-linux-musl`, static | Free | GitHub Releases, npm, cargo. Benchmark the musl allocator against glibc |
+| Linux | `x86_64` / `aarch64-unknown-linux-musl`, static | Free | GitHub Releases, npm, cargo. With `mimalloc`, see below |
 | macOS | Homebrew formula in our own tap | Free | Unsigned; Apple Developer Program ($99/year) only later |
 | Windows | SignPath Foundation | Free for OSI-licensed projects | Needs an existing release, manual approval per release, a code signing policy page; publisher on the certificate is SignPath Foundation |
 | crates.io | `cargo install a-gis` | Free | Workspace is `publish = false` today |
 | WASM | not planned | | Fallback only: about 1.2-2× slower, tens of ms cold start |
+
+### Release profile and allocator (measured 30.12.2026)
+
+Linux x86_64, 4 cores, Rust 1.97. Join: `bench_spatial_join` (1M points × 1,000 polygons), median of
+5 runs. Pipeline: `agis run testdata/pipelines/s2_shop_candidates.json`, process start included.
+
+| Build | Binary | Join | Pipeline |
+|---|---|---|---|
+| glibc, `z` | 9.14 MB | 0.64 s | 37 ms |
+| glibc, `3` | 12.16 MB | 0.55 s | 27 ms |
+| musl, `s`, musl's allocator | 9.87 MB | 4.08 s | 40 ms |
+| musl, `3`, musl's allocator | 12.30 MB | 4.02 s | 39 ms |
+| **musl, `z`, `mimalloc` (ships)** | **9.41 MB** | **0.55 s** | **43 ms** |
+| musl, `z`, `mimalloc`, geometry crates at `3` | 10.38 MB | 0.42 s | 36 ms |
+
+The allocator decides the join, not the optimisation level. `opt-level = 3` breaks the 10 MB limit,
+and optimising only the geometry crates leaves 1% of headroom, so `z` stays.

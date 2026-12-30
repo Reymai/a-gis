@@ -12,6 +12,11 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+/// musl's allocator is slow when several threads allocate; see docs/stack.md.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[derive(Parser)]
 #[command(name = "agis", version, about = "Headless GIS engine for AI agents")]
 struct Cli {
