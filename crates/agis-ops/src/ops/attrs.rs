@@ -139,7 +139,8 @@ fn compare(a: &Value, b: &Value) -> Ordering {
 }
 
 /// Warns when the order of a field is not the one its values suggest.
-fn check_sort_field(layer: &Layer, field: &str, ctx: &mut Ctx) {
+fn check_sort_field(layer: &Layer, key: &SortKey, ctx: &mut Ctx) {
+    let field = &key.field;
     let values = || {
         layer
             .features
@@ -151,24 +152,35 @@ fn check_sort_field(layer: &Layer, field: &str, ctx: &mut Ctx) {
     let all = values().count();
     if texts > 0 && texts < all {
         ctx.warn(format!(
-            "`{field}` holds text in {texts} feature(s) and other types in {}; numbers come \
-             before text",
-            all - texts
+            "`{field}` holds text in {texts} feature(s) and other types in {}; {} text",
+            all - texts,
+            if key.descending {
+                "numbers come after"
+            } else {
+                "numbers come before"
+            }
         ));
-    } else if texts > 0
-        && values().all(|v| {
-            v.as_str()
-                .is_some_and(|s| s.trim().parse::<f64>().is_ok_and(f64::is_finite))
+        return;
+    }
+    // Text that is all numbers, unless it sorts as the numbers do (codes padded with zeros).
+    let numbers: Option<Vec<(&str, f64)>> = values()
+        .map(|v| {
+            let s = v.as_str()?;
+            // Also with a decimal comma.
+            let n = s.trim().replacen(',', ".", 1).parse().ok();
+            let n = n.filter(|n: &f64| n.is_finite())?;
+            Some((s, n))
         })
-        // Texts of one length without signs, such as codes padded with zeros, sort the same.
-        && values().any(|v| {
-            let len = |v: &Value| v.as_str().map(str::len);
-            len(v) != values().next().and_then(len)
-        })
-    {
+        .collect();
+    let Some(mut numbers) = numbers else {
+        return;
+    };
+    numbers.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    if let Some(w) = numbers.windows(2).find(|w| w[0].1 > w[1].1) {
         ctx.warn(format!(
-            "`{field}` holds numbers written as text, which sort as text: \"10\" comes before \
-             \"9\""
+            "`{field}` holds numbers written as text, which sort as text: \"{}\" comes before \
+             \"{}\"",
+            w[0].0, w[1].0
         ));
     }
 }
@@ -185,8 +197,8 @@ pub(crate) fn sort(p: SortParams, ctx: &mut Ctx) -> Result<Layer> {
     if p.limit == Some(0) {
         return Err(invalid("`limit` must be at least 1"));
     }
-    for name in &names {
-        check_sort_field(layer, name, ctx);
+    for key in &keys {
+        check_sort_field(layer, key, ctx);
     }
     let values: Vec<Vec<Option<&Value>>> = layer
         .features
@@ -240,6 +252,10 @@ pub(crate) fn sort(p: SortParams, ctx: &mut Ctx) -> Result<Layer> {
     );
     if let Some(show) = show {
         let shown = sorted.rows(&show, 0, SHOW_ROWS);
+        if sorted.features.len() > shown.len() {
+            let more = sorted.features.len() - shown.len();
+            ctx.info.insert("rows_not_shown".into(), Value::from(more));
+        }
         ctx.info.insert("rows".into(), serde_json::json!(shown));
     }
     Ok(sorted)
@@ -384,6 +400,22 @@ struct Stat {
     name: Option<String>,
 }
 
+/// A statistic, or only its name: `"count"` for `{"fn": "count"}`.
+#[derive(Deserialize)]
+#[serde(try_from = "Value")]
+struct StatParam(Stat);
+
+impl TryFrom<Value> for StatParam {
+    type Error = serde_json::Error;
+    fn try_from(v: Value) -> std::result::Result<Self, Self::Error> {
+        let v = match v {
+            Value::String(name) => serde_json::json!({"fn": name}),
+            v => v,
+        };
+        serde_json::from_value(v).map(StatParam)
+    }
+}
+
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
 enum ZonePredicate {
@@ -397,7 +429,7 @@ pub(crate) struct AggregateParams {
     input: String,
     source: Option<String>,
     by: Option<OneOrMany>,
-    stats: Option<Vec<Stat>>,
+    stats: Option<Vec<StatParam>>,
     predicate: Option<ZonePredicate>,
 }
 
@@ -484,7 +516,11 @@ fn plan_stats(stats: &[Stat], source: &Layer) -> Result<Vec<(Stat, String)>> {
 
 pub(crate) fn aggregate(p: AggregateParams, ctx: &mut Ctx) -> Result<Layer> {
     let input = ctx.layer(&p.input)?;
-    let stats = p.stats.clone().unwrap_or_else(|| {
+    let given = p
+        .stats
+        .as_ref()
+        .map(|v| v.iter().map(|s| s.0.clone()).collect());
+    let stats: Vec<Stat> = given.unwrap_or_else(|| {
         vec![Stat {
             func: StatFn::Count,
             field: None,

@@ -338,7 +338,7 @@ pub const CATALOG: &[OpDoc] = &[
             ),
             (
                 "stats",
-                "list of {\"fn\": count|sum|mean|min|max, \"field\": ..., \"as\": ...} (default [{\"fn\": \"count\"}])",
+                "list of {\"fn\": count|sum|mean|min|max, \"field\": ..., \"as\": ...} or just \"count\" (the default)",
             ),
             ("predicate", "with source: intersects (default) or within"),
         ],

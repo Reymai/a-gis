@@ -8,10 +8,9 @@ use serde_json::{Map, Number, Value};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
-/// Bytes of JSON spent on describing fields; the fields after that are only named.
-pub const FIELD_STATS_BYTES: usize = 5_000;
-/// Bytes of JSON spent on the names of fields that are not described.
-pub const FIELD_NAMES_BYTES: usize = 1_200;
+/// Bytes of JSON spent on the fields. As many are described as leaves room for the names of the
+/// others, so that a wide layer still shows what it has.
+pub const FIELDS_BYTES: usize = 6_000;
 /// Most frequent values listed per field.
 pub const TOP_VALUES: usize = 5;
 /// Example values listed per text field.
@@ -53,7 +52,7 @@ pub enum Detail {
     Full,
 }
 
-/// The fields of a layer, described within [`FIELD_STATS_BYTES`].
+/// The fields of a layer, described within [`FIELDS_BYTES`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FieldList {
     pub fields: Vec<FieldStats>,
@@ -65,7 +64,7 @@ pub struct FieldList {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FieldsLeftOut {
     pub count: usize,
-    /// Their names, as many as fit in [`FIELD_NAMES_BYTES`].
+    /// Their names, as many as fit in [`FIELDS_BYTES`].
     pub names: Vec<String>,
     pub note: &'static str,
 }
@@ -107,8 +106,9 @@ pub struct FieldStats {
     pub max: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mean: Option<f64>,
-    /// Most frequent values, ties in the order of the features; left out when every value is
-    /// different.
+    /// Most frequent values, ties in the order of the features. Left out when every value is
+    /// different, and beside a range of more than [`TOP_VALUES`] values. With
+    /// `distinct_is_minimum`, only among the first [`MAX_DISTINCT`] values.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub top: Vec<TopValue>,
     /// A few values where there is neither a range nor `top`, most frequent first.
@@ -315,6 +315,7 @@ impl Layer {
         };
         let mut fields = vec![];
         let mut used = 0;
+        let mut names_left: usize = all.iter().map(|f| json_size(&f.name)).sum();
         'all: for batch in all.chunks(threads) {
             let stats: Vec<FieldStats> = std::thread::scope(|s| {
                 let work: Vec<_> = batch
@@ -332,19 +333,20 @@ impl Layer {
             });
             for f in stats {
                 used += json_size(&f);
-                if used > FIELD_STATS_BYTES && !fields.is_empty() {
+                names_left -= json_size(&f.name);
+                if used + names_left > FIELDS_BYTES && !fields.is_empty() {
                     break 'all;
                 }
                 fields.push(f);
             }
         }
         let left = &all[fields.len()..];
-        let mut used = 0;
+        let mut used: usize = fields.iter().map(json_size).sum();
         let names: Vec<String> = left
             .iter()
             .take_while(|f| {
                 used += json_size(&f.name);
-                used <= FIELD_NAMES_BYTES
+                used <= FIELDS_BYTES
             })
             .map(|f| f.name.clone())
             .collect();
@@ -661,19 +663,29 @@ mod tests {
 
     #[test]
     fn a_wide_layer_names_what_it_does_not_describe() {
-        let mut l = table("k", json!([1, 2]));
-        for f in &mut l.features {
-            for i in 0..300 {
-                f.properties.insert(format!("field_{i:03}"), json!("text"));
+        let wide = |n| {
+            let mut l = table("k", json!([1, 2]));
+            for f in &mut l.features {
+                for i in 0..n {
+                    f.properties.insert(format!("field_{i:03}"), json!("text"));
+                }
             }
-        }
+            l
+        };
+        // Every name is there as long as the names fit.
+        let list = wide(150).describe_fields(None, Detail::Full);
+        let left = list.fields_not_described.as_ref().unwrap();
+        assert!(list.fields.len() > 20, "{}", list.fields.len());
+        assert_eq!(list.fields.len() + left.names.len(), 151);
+
+        let l = wide(900);
         let list = l.describe_fields(None, Detail::Full);
         let left = list.fields_not_described.as_ref().unwrap();
-        assert_eq!(list.fields.len() + left.count, 301);
+        assert_eq!(list.fields.len() + left.count, 901);
         assert!(left.names.len() < left.count);
         assert_eq!(left.names[0], format!("field_{:03}", list.fields.len() - 1));
         let size = serde_json::to_string(&list).unwrap().len();
-        assert!((5_000..6_600).contains(&size), "{size}");
+        assert!((5_800..6_300).contains(&size), "{size}");
         // Asked for by name, a late field is described.
         assert_eq!(field(&l, "field_299", Detail::Full)["distinct"], 1);
     }

@@ -535,7 +535,8 @@ impl AgisServer {
         read values instead: {\"layer\": \"shops\", \"fields\": [\"brand\", \"area\"], \"rows\": 10}."
     )]
     async fn inspect(&self, Parameters(p): Parameters<InspectParams>) -> CallToolResult {
-        let input = json!({"layer": p.layer, "fields": p.fields, "rows": p.rows});
+        let input =
+            json!({"layer": p.layer, "fields": p.fields, "rows": p.rows, "offset": p.offset});
         self.call("inspect", input, move |s, _| {
             let layer = s.session.get(&p.layer).map_err(err)?;
             let opts = agis_io::InspectOptions {
