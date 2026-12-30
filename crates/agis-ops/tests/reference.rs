@@ -486,7 +486,8 @@ fn op_intersect_with_zones() {
 
 #[test]
 fn ops_list_matches_the_spec() {
-    assert_eq!(agis_ops::OPS.len(), 21);
+    // The 21 of the spec, and `sort`.
+    assert_eq!(agis_ops::OPS.len(), 22);
     let names: Vec<&str> = agis_ops::CATALOG.iter().map(|d| d.name).collect();
     assert_eq!(
         names,
