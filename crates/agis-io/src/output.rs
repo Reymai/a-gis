@@ -98,6 +98,16 @@ pub(crate) fn write_files(
         .iter()
         .map(|(p, _)| check(p, policy))
         .collect::<Result<Vec<_>>>()?;
+    // Two outputs with the same file (a sidecar shared by two formats) would collide on their
+    // temporary files with a misleading message.
+    for (i, t) in targets.iter().enumerate() {
+        if targets[..i].contains(t) {
+            return Err(Error::Refused(format!(
+                "two outputs write `{}`; give them different names",
+                t.display()
+            )));
+        }
+    }
     let mut old = vec![];
     for p in stale {
         let target = check(p, policy)?;

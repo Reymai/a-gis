@@ -899,3 +899,105 @@ fn mixing_lks_92_and_lks_2020_is_never_silent() {
     assert_eq!(aligned["layer"], "zones_2020", "{answer}");
     assert_eq!(aligned["transformation"]["accuracy_m"], 0.15, "{answer}");
 }
+
+#[test]
+fn measures_say_how_they_were_made_and_how_exact_they_are() {
+    let mut s = example_session();
+    let answer = run(
+        &mut s,
+        step(json!({"op": "area", "input": "apkaimes", "as": "grid"})),
+    )
+    .unwrap();
+    let m = &answer["layers"][0]["measure"];
+    assert!(
+        m["method"].as_str().unwrap().starts_with("planar"),
+        "{answer}"
+    );
+    assert!(m["accuracy"].as_str().unwrap().contains("input geometries"));
+    assert!(
+        answer["engine"]["crs"]
+            .as_str()
+            .unwrap()
+            .contains("proj4rs"),
+        "{answer}"
+    );
+    let answer = run(
+        &mut s,
+        step(json!({"op": "area", "input": "apkaimes", "geodesic": true, "as": "ground"})),
+    )
+    .unwrap();
+    assert!(
+        answer["layers"][0]["measure"]["method"]
+            .as_str()
+            .unwrap()
+            .starts_with("geodesic")
+    );
+    // Grid area in LKS-92 is 0.08 % below the ground area at Riga.
+    let (grid, ground) = (total(&s, "grid", "area_m2"), total(&s, "ground", "area_m2"));
+    assert!(
+        (ground / grid - 1.0 - 0.0008).abs() < 0.0001,
+        "{grid} {ground}"
+    );
+    assert_eq!(s.get("ground").unwrap().crs, Some(Crs::LKS92));
+    let answer = run(
+        &mut s,
+        step(json!({"op": "distance", "input": "shops", "target": "river", "as": "d"})),
+    )
+    .unwrap();
+    assert!(
+        answer["layers"][0]["measure"]["method"].is_string(),
+        "{answer}"
+    );
+}
+
+#[test]
+fn planar_measures_name_the_scale_of_their_own_projection() {
+    let mut s = example_session();
+    let mut utm = agis_io::reproject(s.get("apkaimes").unwrap(), Crs::epsg(32635)).unwrap();
+    utm.id = "utm".into();
+    s.insert(utm);
+    let answer = run(
+        &mut s,
+        step(json!({"op": "length", "input": "utm", "as": "l"})),
+    )
+    .unwrap();
+    let m = answer["layers"][0]["measure"]["method"].as_str().unwrap();
+    assert!(m.contains("UTM") && !m.contains("Riga"), "{m}");
+    let answer = run(
+        &mut s,
+        step(json!({"op": "length", "input": "apkaimes", "geodesic": true, "as": "lg"})),
+    )
+    .unwrap();
+    let m = &answer["layers"][0]["measure"];
+    assert!(
+        m["method"].as_str().unwrap().starts_with("geodesic"),
+        "{answer}"
+    );
+    assert_eq!(
+        m["transformation"]["method"], "null datum shift",
+        "{answer}"
+    );
+}
+
+#[test]
+fn a_shapefile_and_a_csv_of_one_name_are_refused_up_front() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = example_session();
+    let opts = RunOptions {
+        files: Some(agis_ops::FileAccess {
+            base_dir: dir.path().to_path_buf(),
+            read: Default::default(),
+            write: Default::default(),
+        }),
+        ..Default::default()
+    };
+    let e = agis_ops::run(
+        &json!({"outputs": {"apkaimes": "x.shp", "shops": "x.csv"}, "steps": [{"op": "bbox", "input": "shops"}]}),
+        &mut s,
+        &opts,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("x.prj"), "{e}");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}

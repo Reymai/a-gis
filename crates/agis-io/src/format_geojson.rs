@@ -216,6 +216,9 @@ pub(crate) fn write(layer: &Layer, precision: Option<u32>) -> Result<Vec<u8>> {
         "\"name\": {},",
         serde_json::to_string(&layer.id).expect("a string serialises")
     );
+    // The legacy member, as GDAL writes it. Formally `urn:ogc:def:crs:EPSG::3059` means the
+    // EPSG axis order (northing, easting for 3059), but GDAL, QGIS and A-GIS write and read
+    // GeoJSON coordinates as easting, northing (x, y) whatever the CRS says.
     if let Some(crs) = layer.crs.filter(|c| *c != Crs::WGS84) {
         let _ = writeln!(
             w.out,

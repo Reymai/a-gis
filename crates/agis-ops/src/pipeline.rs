@@ -365,13 +365,33 @@ fn run_steps(pipeline: &Value, session: &mut Session, opts: &RunOptions) -> Resu
             .unwrap_or_default();
         let shp = matches!(plan.opts.format, Some(Format::Shapefile))
             || (plan.opts.format.is_none() && matches!(ext.as_str(), "shp" | "dbf" | "shx"));
-        let key = if shp { key } else { format!("{key}.{ext}") };
-        if let Some(other) = targets.insert(key, &plan.name) {
-            return Err(invalid(format!(
-                "outputs `{other}` and `{}` write the same file `{}`; give each its own path",
-                plan.name,
-                plan.path.display()
-            )));
+        let csv = matches!(plan.opts.format, Some(Format::Csv))
+            || (plan.opts.format.is_none() && matches!(ext.as_str(), "csv" | "tsv"));
+        // A Shapefile and a CSV both write `stem.prj`.
+        let prj = format!("{key}.prj");
+        let keys = if shp {
+            vec![key, prj]
+        } else if csv {
+            vec![format!("{key}.{ext}"), prj]
+        } else {
+            vec![format!("{key}.{ext}")]
+        };
+        for key in keys {
+            if let Some(other) = targets.insert(key.clone(), &plan.name)
+                && other != plan.name
+            {
+                return Err(invalid(format!(
+                    "outputs `{other}` and `{}` write the same file `{}`; give each its own \
+                     path (a Shapefile and a CSV both write a `.prj` beside them)",
+                    plan.name,
+                    if key.ends_with(".prj") {
+                        plan.path.with_extension("prj")
+                    } else {
+                        plan.path.clone()
+                    }
+                    .display()
+                )));
+            }
         }
     }
 
@@ -451,8 +471,25 @@ fn run_steps(pipeline: &Value, session: &mut Session, opts: &RunOptions) -> Resu
     if !written.is_empty() {
         answer["outputs"] = Value::Array(written);
     }
+    if layers_reprojected_or_measured(&answer) {
+        answer["engine"] = json!({
+            "agis": env!("CARGO_PKG_VERSION"),
+            "crs": agis_io::crs::ENGINE,
+        });
+    }
     if !warnings.is_empty() {
         answer["warnings"] = Value::from(warnings);
     }
     Ok(answer)
+}
+
+/// Whether a step reprojected or measured: the answers whose numbers depend on the versions
+/// of the CRS libraries (research 05 §7).
+fn layers_reprojected_or_measured(answer: &Value) -> bool {
+    ["layers", "outputs"].iter().any(|k| {
+        answer[k].as_array().is_some_and(|l| {
+            l.iter()
+                .any(|l| l.get("transformation").is_some() || l.get("measure").is_some())
+        })
+    })
 }

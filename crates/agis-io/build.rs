@@ -14,6 +14,28 @@ include!("src/crs_extra.rs");
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=src/crs_extra.rs");
+    // The versions of the transformation stack, for the provenance in answers.
+    let lock = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("set by cargo"))
+        .join("../../Cargo.lock");
+    println!("cargo::rerun-if-changed={}", lock.display());
+    let lock = std::fs::read_to_string(&lock).unwrap_or_default();
+    for (name, var) in [
+        ("proj4rs", "AGIS_PROJ4RS_VERSION"),
+        ("crs-definitions", "AGIS_CRS_DEFINITIONS_VERSION"),
+    ] {
+        // Line by line, so that a CRLF checkout (Windows) reads the same. Without a Cargo.lock
+        // (a published crate built elsewhere) the versions are "unknown".
+        let version = lock
+            .split("[[package]]")
+            .find(|p| p.lines().any(|l| l.trim() == format!("name = \"{name}\"")))
+            .and_then(|p| {
+                p.lines()
+                    .find_map(|l| l.trim().strip_prefix("version = \""))
+                    .and_then(|v| v.strip_suffix('"'))
+            })
+            .unwrap_or("unknown");
+        println!("cargo::rustc-env={var}={version}");
+    }
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("set by cargo"));
     let mut names = String::from("pub(crate) static CRS_NAMES: &[(u16, &str, &str)] = &[\n");
     let mut wkt = String::new();

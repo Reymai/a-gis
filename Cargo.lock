@@ -41,6 +41,7 @@ dependencies = [
  "csv",
  "dbase",
  "flate2",
+ "geo",
  "geojson",
  "proj4rs",
  "proptest",

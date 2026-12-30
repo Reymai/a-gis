@@ -112,8 +112,9 @@ fn output_is_deterministic() {
     let src = agis_io::open(&path("riga/apkaimes_lks92.shp")).unwrap();
     let dir = tempfile::tempdir().unwrap();
     for ext in ["geojson", "csv", "shp"] {
-        let a = dir.path().join(format!("a.{ext}"));
-        let b = dir.path().join(format!("b.{ext}"));
+        // One name per format: a CSV writes a `.prj` too.
+        let a = dir.path().join(format!("a_{ext}.{ext}"));
+        let b = dir.path().join(format!("b_{ext}.{ext}"));
         let opts = ExportOptions {
             crs: Some(Crs::WGS84),
             ..Default::default()
@@ -509,6 +510,120 @@ fn opens_lks_2020_shapefiles() {
 }
 
 #[test]
+fn projected_geojson_is_written_with_a_warning() {
+    let src = agis_io::open(&path("riga/apkaimes_lks92.shp")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let done = agis_io::export_with(
+        &src,
+        &dir.path().join("p.geojson"),
+        &ExportOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        done.warnings.iter().any(|w| w.contains("RFC 7946")),
+        "{:?}",
+        done.warnings
+    );
+    let wgs = ExportOptions {
+        crs: Some(Crs::WGS84),
+        ..Default::default()
+    };
+    let done = agis_io::export_with(&src, &dir.path().join("w.geojson"), &wgs).unwrap();
+    assert!(!done.warnings.iter().any(|w| w.contains("RFC 7946")));
+}
+
+#[test]
+fn csv_keeps_its_crs_in_a_prj() {
+    let src = agis_io::open(&path("riga/apkaimes_lks92.shp")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("c.csv");
+    let done = agis_io::export_with(&src, &csv, &ExportOptions::default()).unwrap();
+    assert!(
+        done.files.iter().any(|f| f.ends_with("c.prj")),
+        "{:?}",
+        done.files
+    );
+    let back = agis_io::open_with(&csv, &OpenOptions::default()).unwrap();
+    assert_eq!(back.layer.crs, Some(Crs::LKS92), "{:?}", back.warnings);
+
+    // Next to a Shapefile of the same name, the `.prj` is the Shapefile's.
+    agis_io::export_with(&src, &dir.path().join("s.shp"), &ExportOptions::default()).unwrap();
+    let done = agis_io::export_with(
+        &src,
+        &dir.path().join("s.csv"),
+        &ExportOptions {
+            crs: Some(Crs::WGS84),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        done.warnings
+            .iter()
+            .any(|w| w.contains("belongs to a Shapefile")),
+        "{:?}",
+        done.warnings
+    );
+    assert!(!done.files.iter().any(|f| f.ends_with(".prj")));
+    let shp = agis_io::open(&dir.path().join("s.shp")).unwrap();
+    assert_eq!(shp.crs, Some(Crs::LKS92));
+}
+
+#[test]
+fn coarse_rounding_that_breaks_polygons_is_reported() {
+    use agis_core::geo_types::polygon;
+    let thin = Layer {
+        id: "t".into(),
+        crs: Some(Crs::LKS92),
+        features: vec![Feature {
+            geometry: Some(Geometry::Polygon(
+                polygon![(x: 500_000.0, y: 300_000.0), (x: 500_010.0, y: 300_000.4), (x: 500_020.0, y: 300_000.0)],
+            )),
+            properties: Default::default(),
+        }],
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let opts = |p| ExportOptions {
+        precision: Some(p),
+        ..Default::default()
+    };
+    let done = agis_io::export_with(&thin, &dir.path().join("a.csv"), &opts(0)).unwrap();
+    assert!(
+        done.warnings.iter().any(|w| w.contains("0 decimals")),
+        "{:?}",
+        done.warnings
+    );
+    let done = agis_io::export_with(&thin, &dir.path().join("b.csv"), &opts(2)).unwrap();
+    assert!(!done.warnings.iter().any(|w| w.contains("decimals")));
+}
+
+#[test]
+fn shapefile_says_which_polygon_parts_it_leaves_out() {
+    use agis_core::geo_types::{MultiPolygon, Polygon, polygon};
+    let layer = Layer {
+        id: "m".into(),
+        crs: Some(Crs::LKS92),
+        features: vec![Feature {
+            geometry: Some(Geometry::MultiPolygon(MultiPolygon(vec![
+                polygon![(x: 0.0, y: 0.0), (x: 1.0, y: 0.0), (x: 1.0, y: 1.0)],
+                Polygon::new(LineString(vec![]), vec![]),
+            ]))),
+            properties: Default::default(),
+        }],
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let done =
+        agis_io::export_with(&layer, &dir.path().join("m.shp"), &ExportOptions::default()).unwrap();
+    assert!(
+        done.warnings
+            .iter()
+            .any(|w| w.contains("rings with fewer than 3 points, which were left out (features 0)")),
+        "{:?}",
+        done.warnings
+    );
+}
+
+#[test]
 fn export_to_a_crs_needs_the_crs_of_the_layer() {
     let layer = Layer {
         id: "p".into(),
@@ -524,4 +639,82 @@ fn export_to_a_crs_needs_the_crs_of_the_layer() {
         ..Default::default()
     };
     assert!(agis_io::export_with(&layer, &dir.path().join("p.geojson"), &opts).is_err());
+}
+
+#[test]
+fn a_csv_without_crs_does_not_keep_an_old_prj() {
+    let src = agis_io::open(&path("riga/apkaimes_lks92.shp")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("z.tsv");
+    agis_io::export_with(&src, &csv, &ExportOptions::default()).unwrap();
+    assert!(dir.path().join("z.prj").exists(), "a TSV writes a .prj too");
+    let mut table = src.clone();
+    table.crs = None;
+    for f in &mut table.features {
+        f.geometry = None;
+    }
+    let over = ExportOptions {
+        policy: agis_io::WritePolicy {
+            overwrite: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    agis_io::export_with(&table, &csv, &over).unwrap();
+    assert!(!dir.path().join("z.prj").exists(), "the old .prj is gone");
+    assert_eq!(agis_io::open(&csv).unwrap().crs, None);
+}
+
+#[test]
+fn a_prj_of_an_upper_case_shapefile_is_not_the_csvs() {
+    let src = agis_io::open(&path("riga/apkaimes_lks92.shp")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("D.SHP"), b"").unwrap();
+    let wgs = ExportOptions {
+        crs: Some(Crs::WGS84),
+        ..Default::default()
+    };
+    let done = agis_io::export_with(&src, &dir.path().join("D.csv"), &wgs).unwrap();
+    assert!(
+        done.warnings
+            .iter()
+            .any(|w| w.contains("belongs to a Shapefile")),
+        "{:?}",
+        done.warnings
+    );
+    std::fs::write(
+        dir.path().join("D.prj"),
+        r#"PROJCS["LKS_1992_Latvia_TM",GEOGCS["GCS_LKS_1992"]]"#,
+    )
+    .unwrap();
+    let o = agis_io::open_with(&dir.path().join("D.csv"), &OpenOptions::default()).unwrap();
+    assert_eq!(
+        o.layer.crs,
+        Some(Crs::WGS84),
+        "assumed from the degrees, not the .prj"
+    );
+    assert!(
+        o.warnings
+            .iter()
+            .any(|w| w.contains("not used for this CSV")),
+        "{:?}",
+        o.warnings
+    );
+}
+
+#[test]
+fn engine_versions_are_known() {
+    assert!(
+        !agis_io::crs::ENGINE.contains("unknown"),
+        "{}",
+        agis_io::crs::ENGINE
+    );
+    let src = agis_io::open(&path("riga/apkaimes_lks92.shp")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let wgs = ExportOptions {
+        crs: Some(Crs::WGS84),
+        ..Default::default()
+    };
+    let done = agis_io::export_with(&src, &dir.path().join("e.geojson"), &wgs).unwrap();
+    assert_eq!(done.engine, Some(agis_io::crs::ENGINE));
 }
