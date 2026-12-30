@@ -78,3 +78,19 @@ These did not fail a scenario, but cost calls; candidates for later stages:
   with WKT geometry it did not want; `export` has no option to leave it out.
 - The `sonnet` run tried `Bash` once in scenario 1 (refused by the exam setup) and carried on with the
   tools.
+
+## Results with the plugin, 30 December 2026
+
+Claude Code 2.1.358, `sonnet`, one attempt per scenario, with the server and the `gis-method` skill from
+the installed plugin (`AGIS_PLUGIN=DIR tools/agent_exam.sh ...`): **5 of 5**, for about $1.47. Tool
+calls: 29, 28, 12, 11 and 6. The agent used the skill in scenarios 1-4 and not in the plain
+conversion of scenario 5. It costs more calls than without the plugin, because the skill asks for
+checks of the inputs and the result. This is one run, so it does not show that the skill makes
+answers better.
+
+In scenario 3 `sonnet` delivered the list and put the limit of the river data next to it, which is
+what the skill asks for.
+
+The grader checks the ranking in scenario 2, not the total, and the total the agent quoted was wrong:
+143.6 km² instead of 152.3. The engine was at fault, not the agent: `dissolve` lost polygons
+(#54). The `gis-auditor` agent of the plugin noticed it while it checked another claim.

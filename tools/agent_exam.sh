@@ -7,6 +7,9 @@
 #
 #   tools/agent_exam.sh OUT_DIR [MODEL] [SCENARIO...]
 #
+# With AGIS_PLUGIN=DIR the server and the gis-method skill come from the installed plugin in DIR
+# (its node_modules in place) instead of --mcp-config.
+#
 # Needs `claude` (Claude Code) logged in, and a release build: cargo build --release -p agis-cli.
 # Writes OUT_DIR/sN/ (the folder the agent worked in, with its files and maps) and
 # OUT_DIR/sN.jsonl (the transcript), then runs tools/grade_exam.py on them.
@@ -20,7 +23,7 @@ scenarios=("$@")
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 agis="$repo/target/release/agis"
-[[ -x "$agis" ]] || { echo "build first: cargo build --release -p agis-cli" >&2; exit 1; }
+[[ -n "${AGIS_PLUGIN:-}" || -x "$agis" ]] || { echo "build first: cargo build --release -p agis-cli" >&2; exit 1; }
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
@@ -42,11 +45,18 @@ for n in "${scenarios[@]}"; do
   cat > "$out/s$n.mcp.json" <<JSON
 {"mcpServers": {"agis": {"command": "$agis", "args": ["mcp", "--root", "$dir"]}}}
 JSON
+  if [[ -n "${AGIS_PLUGIN:-}" ]]; then
+    source=(--plugin-dir "$AGIS_PLUGIN")
+    allowed=("mcp__plugin_a-gis_agis" "Skill(a-gis:gis-method)")
+  else
+    source=(--mcp-config "$out/s$n.mcp.json" --strict-mcp-config)
+    allowed=("mcp__agis")
+  fi
   echo "scenario $n ($model)..." >&2
   (cd "$dir" && claude -p "$(prompt "$n")" \
       --model "$model" \
-      --mcp-config "$out/s$n.mcp.json" --strict-mcp-config \
-      --allowedTools "mcp__agis" "Read" "Glob" "Grep" \
+      "${source[@]}" \
+      --allowedTools "${allowed[@]}" "Read" "Glob" "Grep" \
       --disallowedTools "Bash" "Write" "Edit" "NotebookEdit" "WebFetch" "WebSearch" "Task" "Agent" \
       --output-format stream-json --verbose \
       > "$out/s$n.jsonl" 2> "$out/s$n.stderr") || echo "scenario $n: claude exited with $?" >&2

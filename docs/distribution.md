@@ -1,7 +1,8 @@
 # Distribution and packaging
 
 Decided in December 2026. Tracked in #25 (distribution stage, after stage 3 #11). Built so far: the
-release binaries (`.github/workflows/release.yml`). The plugin, npm and Homebrew are not.
+release binaries, the npm packages (`tools/build_npm.py`) and the Claude Code plugin (`plugin/`).
+Nothing is published to npm or the plugin directory yet. Homebrew is not built.
 
 ## Goal
 
@@ -77,6 +78,36 @@ To release: bump `version` in `Cargo.toml` (and `Cargo.lock`), merge, tag the me
 arm64 binary is cross-built on an Intel runner, because arm64 runners often do not start; the
 `macos-arm64` job tests it when one does. If that job has not run, download the archive on an Apple
 Silicon Mac and run `tools/smoke_test.sh path/to/agis` before publishing the draft.
+
+## npm packages and the plugin
+
+The release workflow also packs the five archives into six npm packages: `a-gis` (a small Node
+launcher) and one `@a-gis/<platform>` package per binary, picked by npm through `os` and `cpu`. It
+installs them on Linux (x86_64 and arm64), Windows and Intel macOS with `tools/test_npm.sh`, and
+attaches them to the draft release together with `plugin-package-lock.json`, the plugin's lockfile
+with the hashes of exactly these files. macOS arm64 is not covered by that test.
+
+The plugin lives in `plugin/`, and `.claude-plugin/marketplace.json` makes this repository a
+marketplace. `plugin/` has no `package-lock.json` yet, because the packages it would name are not on
+npm. Until it does, the plugin installs but its server does not start.
+
+Publishing is done by a person, once the draft release is checked:
+
+1. The version is the same in `Cargo.toml`, `plugin/package.json` (twice) and
+   `plugin/.claude-plugin/plugin.json`; `tools/build_npm.py` refuses anything else.
+2. Download the `a-gis-*.tgz` files from the release and publish **these files**, never a new pack
+   of the sources, or the hashes in the lockfile will not match: first the five platform packages,
+   then `a-gis-X.Y.Z.tgz`, each with `npm publish FILE.tgz --access public`. The `@a-gis` scope needs
+   an npm organisation of that name.
+3. Commit `plugin-package-lock.json` as `plugin/package-lock.json`. From then on
+   `/plugin install a-gis --marketplace Reymai/a-gis` works.
+
+The first publish has to be by hand: npm's trusted publishing (from GitHub Actions, without a
+token) is set per package, and the package has to exist first. For the directory the plugin still
+needs an icon.
+
+A wrong hash in the lockfile does not stop the installation: npm skips an optional package that
+fails its check, and the server then says that `@a-gis/<platform>` is not installed.
 
 ## Spike results (#19, 30.12.2026)
 
