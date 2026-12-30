@@ -61,16 +61,22 @@ it, benchmark it against the native build and publish both numbers.
 
 A tag `vX.Y.Z` (equal to the version in `Cargo.toml`) builds five targets: Linux x86_64 and arm64
 (static musl), macOS arm64 and x86_64, Windows x86_64 (static C runtime). Each binary must stay
-under 10 MB and pass `tools/smoke_test.sh` on its own platform; the Linux ones also run in clean
-Alpine and Debian containers. The test suite runs on every target too. The archives carry the binary,
-a README, LICENSE, NOTICE.md and the licence texts of every linked crate and the Rust standard library. The workflow attaches `SHA256SUMS` and a build provenance
-attestation (`gh attestation verify FILE --repo Reymai/a-gis`) and leaves a **draft** release:
-publishing it is a person's click. A tag with a hyphen (`v0.1.0-rc1`) becomes a pre-release, and a tag
-on a commit that is not on `main` is refused. A weekly run catches a binary that outgrew the limit.
+under 10 MB and pass `tools/smoke_test.sh` on its own platform (macOS arm64: see below); the Linux
+ones also run in clean Alpine and Debian containers. The test suite runs on every target except
+macOS arm64 (cross-built; `ci.yml` covers it). The archives carry the binary, a README, LICENSE,
+NOTICE.md and the licence texts of every linked crate and the Rust standard library. The workflow
+attaches `SHA256SUMS` and a build provenance attestation (`gh attestation verify FILE --repo
+Reymai/a-gis`) and leaves a **draft** release: publishing it is a person's click. A tag with a
+hyphen (`v0.1.0-rc1`) becomes a pre-release, and a tag on a commit that is not on `main` is refused.
+A weekly run catches a binary that outgrew the limit.
 
-To release: bump `version` in `Cargo.toml` (and `Cargo.lock`), merge, tag the merge commit. The draft
-needs every platform. If a Mac runner never starts, cancel the run and choose "Re-run failed jobs" on
-it; finished platforms are kept.
+Sizes on 30.12.2026: Windows 9.60 MB, Linux x86_64 9.41 MB, macOS x86_64 7.93 MB, Linux arm64
+7.54 MB (limit 10,485,760 bytes).
+
+To release: bump `version` in `Cargo.toml` (and `Cargo.lock`), merge, tag the merge commit. The macOS
+arm64 binary is cross-built on an Intel runner, because arm64 runners often do not start; the
+`macos-arm64` job tests it when one does. If that job has not run, download the archive on an Apple
+Silicon Mac and run `tools/smoke_test.sh path/to/agis` before publishing the draft.
 
 ## Spike results (#19, 30.12.2026)
 
