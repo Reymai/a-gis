@@ -353,7 +353,7 @@ fn open_tool(s: &mut State, root: &Path, p: OpenParams, max_bytes: u64) -> ToolR
     }
     let id = s.session.insert(opened.layer);
     let layer = s.session.get(&id).map_err(err)?;
-    let mut answer = agis_io::summary(layer);
+    let mut answer = agis_io::open_summary(layer);
     answer["format"] = Value::from(opened.format.name());
     prepend_warnings(&mut answer, opened.warnings);
     answer["session"] = Value::from(s.session.ids().collect::<Vec<_>>());

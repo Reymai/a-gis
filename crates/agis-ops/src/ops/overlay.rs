@@ -406,3 +406,149 @@ pub(crate) fn clip(p: ClipParams, ctx: &mut Ctx) -> Result<Layer> {
     }
     Ok(layer_like(a, clipped.into_iter().flatten().collect()))
 }
+
+/// Pieces and holes thinner than this (4πA/P² of the ring, 1 for a circle) may be slivers.
+const SLIVER_THINNESS: f64 = 0.05;
+/// ... if they are also narrower than this on average (2A/P), in metres: a road corridor is
+/// thin but metres wide; a sliver from borders that almost match is centimetres wide.
+const SLIVER_WIDTH_M: f64 = 1.0;
+/// The same in degrees (about 1 m of latitude).
+const SLIVER_WIDTH_DEG: f64 = 1e-5;
+/// Pieces smaller than this, in m², are reported as slivers in a CRS in metres.
+const SLIVER_AREA_M2: f64 = 1.0;
+
+#[derive(Default)]
+struct Slivers {
+    pieces: usize,
+    holes: usize,
+    area: f64,
+    features: Vec<usize>,
+    /// Whether the CRS is in metres, so that the area test applies and the area is in m².
+    metres: bool,
+    geographic: bool,
+}
+
+/// Whether a ring encloses a sliver: thin (by the ring alone, so holes don't make a polygon
+/// look thin) and narrow, or tiny. Returns its area when it does.
+fn sliver_ring(r: &geo::LineString<f64>, s: &Slivers) -> Option<f64> {
+    use geo::{Area, Euclidean, Length};
+    let a = geo::Polygon::new(r.clone(), vec![]).unsigned_area();
+    let p = Euclidean.length(r);
+    if p <= 0.0 {
+        return None;
+    }
+    let thin = 4.0 * std::f64::consts::PI * a / (p * p) < SLIVER_THINNESS;
+    let width = 2.0 * a / p;
+    let narrow = if s.metres {
+        width < SLIVER_WIDTH_M
+    } else if s.geographic {
+        width < SLIVER_WIDTH_DEG
+    } else {
+        true
+    };
+    ((thin && narrow) || (s.metres && a < SLIVER_AREA_M2)).then_some(a)
+}
+
+/// The thin and narrow (or tiny) pieces and holes of a layer. Never fails: with a CRS it
+/// cannot look up, the layer is taken as of unknown units and only thinness applies.
+fn slivers(layer: &Layer) -> Slivers {
+    let info = layer.crs.and_then(|c| {
+        let i = agis_io::crs::info(c).ok()?;
+        Some((i, agis_io::crs::is_mercator(c).unwrap_or(true)))
+    });
+    let mut s = Slivers {
+        metres: info
+            .as_ref()
+            .is_some_and(|(i, merc)| !i.geographic && i.units == "metre" && !merc),
+        geographic: info.as_ref().is_some_and(|(i, _)| i.geographic),
+        ..Default::default()
+    };
+    for (i, f) in layer.features.iter().enumerate() {
+        let Some(mp) = f.geometry.as_ref().and_then(as_multi_polygon) else {
+            continue;
+        };
+        let mut here = false;
+        for p in &mp.0 {
+            if let Some(a) = sliver_ring(p.exterior(), &s) {
+                s.pieces += 1;
+                s.area += a;
+                here = true;
+            }
+            for h in p.interiors() {
+                if let Some(a) = sliver_ring(h, &s) {
+                    s.holes += 1;
+                    s.area += a;
+                    here = true;
+                }
+            }
+        }
+        if here {
+            s.features.push(i);
+        }
+    }
+    s
+}
+
+/// Reports the slivers an overlay made (research 02 §7): thin, narrow pieces, and thin, narrow
+/// holes (the gaps that `dissolve` and `union` leave between borders that almost match), beyond
+/// what its inputs already had. They are kept, not removed: whether a sliver is noise or a real
+/// narrow area is for the user to decide. A diagnostic: it never fails the operation.
+pub(crate) fn report_slivers(layer: &Layer, inputs: &[&Layer], ctx: &mut Ctx) {
+    let s = slivers(layer);
+    let before = inputs.iter().fold((0, 0), |(p, h), l| {
+        let i = slivers(l);
+        (p + i.pieces, h + i.holes)
+    });
+    if s.pieces <= before.0 && s.holes <= before.1 {
+        return;
+    }
+    let first: Vec<String> = s.features.iter().take(5).map(usize::to_string).collect();
+    let more = if s.features.len() > 5 { ", …" } else { "" };
+    let size = if s.metres {
+        format!(", {:.1} m² in all", s.area)
+    } else {
+        String::new()
+    };
+    let had = if before != (0, 0) {
+        format!(
+            " (the inputs had {} piece(s) and {} hole(s) like these)",
+            before.0, before.1
+        )
+    } else {
+        String::new()
+    };
+    let what = match (s.pieces, s.holes) {
+        (p, 0) => format!("{p} sliver piece(s)"),
+        (0, h) => format!("{h} sliver hole(s)"),
+        (p, h) => format!("{p} sliver piece(s) and {h} sliver hole(s)"),
+    };
+    let rule = if s.metres {
+        format!(
+            "thinness 4πA/P² below {SLIVER_THINNESS} and under {SLIVER_WIDTH_M} m wide on \
+             average, or under {SLIVER_AREA_M2} m²"
+        )
+    } else if s.geographic {
+        format!(
+            "thinness 4πA/P² below {SLIVER_THINNESS} and under {SLIVER_WIDTH_DEG}° wide on \
+             average; measured in degrees, so only a rough guide"
+        )
+    } else {
+        format!("thinness 4πA/P² below {SLIVER_THINNESS}")
+    };
+    ctx.warn(format!(
+        "{what}{had} ({rule}) in features {}{more}{size}: often the result of borders that \
+         almost but not quite match. They are kept; check whether they are noise before \
+         removing anything",
+        first.join(", ")
+    ));
+    ctx.info.insert(
+        "slivers".into(),
+        serde_json::json!({
+            "pieces": s.pieces,
+            "holes": s.holes,
+            "features": s.features.len(),
+            "area": if s.metres { serde_json::json!((s.area * 10.0).round() / 10.0) } else { Value::Null },
+            "in_inputs": {"pieces": before.0, "holes": before.1},
+        }),
+    );
+}

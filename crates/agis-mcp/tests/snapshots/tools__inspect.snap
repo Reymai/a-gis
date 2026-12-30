@@ -95,5 +95,17 @@ expression: inspect
       "max": 51452.0,
       "mean": 10199.206896551725
     }
-  ]
+  ],
+  "geometry_check": {
+    "null": {
+      "count": 58,
+      "first": 0
+    },
+    "empty": {
+      "count": 0
+    },
+    "invalid": {
+      "count": 0
+    }
+  }
 }

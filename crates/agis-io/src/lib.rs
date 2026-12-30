@@ -636,10 +636,97 @@ pub fn summary(layer: &Layer) -> Value {
     )
 }
 
-/// The answer of `inspect`: the summary plus sample features and field statistics.
+/// The answer of `open`: the summary plus the geometry check.
+pub fn open_summary(layer: &Layer) -> Value {
+    let mut v = summary(layer);
+    v["geometry_check"] = geometry_check(layer);
+    v
+}
+
+/// The answer of `inspect`: the summary plus sample features, field statistics and the
+/// geometry check.
 pub fn inspect(layer: &Layer) -> Value {
-    with_crs(
+    let mut v = with_crs(
         serde_json::to_value(layer.inspect()).expect("serialisable"),
         layer,
-    )
+    );
+    v["geometry_check"] = geometry_check(layer);
+    v
+}
+
+/// Features without geometry, with an empty one, and with an invalid one (OGC rules: rings
+/// that cross themselves or each other, holes outside their shell…), with the first of each
+/// and why. Research 05 §4 and §6: validity is an acceptance check, told up front.
+pub fn geometry_check(layer: &Layer) -> Value {
+    use geo::Validation;
+    enum State {
+        Ok,
+        Null,
+        Empty,
+        Invalid(String),
+    }
+    let check = |f: &agis_core::Feature| match &f.geometry {
+        None => State::Null,
+        Some(g) if geom::vertex_count(g) == 0 => State::Empty,
+        Some(g) => match g.check_validation() {
+            Ok(()) => State::Ok,
+            Err(e) => State::Invalid(e.to_string()),
+        },
+    };
+    // Validation is the slow part of opening a large layer: spread it over a few threads, in
+    // chunks that keep the feature order.
+    let features = &layer.features;
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(8)
+        .min(features.len() / 4_096)
+        .max(1);
+    let states: Vec<State> = if threads == 1 {
+        features.iter().map(check).collect()
+    } else {
+        let chunk = features.len().div_ceil(threads);
+        std::thread::scope(|s| {
+            let parts: Vec<_> = features
+                .chunks(chunk)
+                .map(|part| s.spawn(move || part.iter().map(check).collect::<Vec<_>>()))
+                .collect();
+            parts
+                .into_iter()
+                .flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                .collect()
+        })
+    };
+    let (mut null, mut empty, mut invalid) = (vec![], vec![], vec![]);
+    let mut reason = None;
+    for (i, st) in states.into_iter().enumerate() {
+        match st {
+            State::Ok => {}
+            State::Null => null.push(i),
+            State::Empty => empty.push(i),
+            State::Invalid(e) => {
+                reason.get_or_insert(e);
+                invalid.push(i);
+            }
+        }
+    }
+    let part = |v: &[usize]| {
+        let mut o = serde_json::json!({ "count": v.len() });
+        if let Some(first) = v.first() {
+            o["first"] = Value::from(*first);
+        }
+        o
+    };
+    let mut out = serde_json::json!({
+        "null": part(&null),
+        "empty": part(&empty),
+        "invalid": part(&invalid),
+    });
+    if let Some(r) = reason {
+        out["invalid"]["reason"] = Value::from(r);
+        out["invalid"]["note"] = Value::from(
+            "overlays and buffers repair invalid polygons (and say so); filter them out or \
+             check the source if the repair is not wanted",
+        );
+    }
+    out
 }

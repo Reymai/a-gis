@@ -29,6 +29,8 @@ impl RTreeObject for Seg {
 struct Line {
     pts: Vec<Coord<f64>>,
     min_size: usize,
+    /// Kept as it is: its vertices stay, and other lines are kept off it.
+    keep: bool,
     result: Vec<(Coord<f64>, Coord<f64>)>,
 }
 
@@ -241,7 +243,7 @@ impl Simplifier {
                 far = k;
             }
         }
-        if max > self.tolerance {
+        if max > self.tolerance || line.keep {
             valid = false;
         }
         if valid {
@@ -276,7 +278,7 @@ impl Simplifier {
     /// The start of a ring is an arbitrary point: drop it too when the ring stays valid.
     fn simplify_ring_endpoint(&mut self, l: usize) {
         let line = &self.lines[l];
-        if line.result_size() <= line.min_size {
+        if line.keep || line.result_size() <= line.min_size {
             return;
         }
         let first = line.result[0];
@@ -322,7 +324,19 @@ impl Simplifier {
     }
 }
 
-fn simplify_lines(lines: Vec<(Vec<Coord<f64>>, bool)>, tolerance: f64) -> Vec<Vec<Coord<f64>>> {
+pub(crate) fn simplify_lines(
+    lines: Vec<(Vec<Coord<f64>>, bool)>,
+    tolerance: f64,
+) -> Vec<Vec<Coord<f64>>> {
+    simplify_lines_keeping(lines, tolerance, &Default::default())
+}
+
+/// [`simplify_lines`], leaving the lines numbered in `keep` as they are.
+pub(crate) fn simplify_lines_keeping(
+    lines: Vec<(Vec<Coord<f64>>, bool)>,
+    tolerance: f64,
+    keep: &std::collections::HashSet<usize>,
+) -> Vec<Vec<Coord<f64>>> {
     let mut segs = vec![];
     for (l, (pts, _)) in lines.iter().enumerate() {
         for (k, w) in pts.windows(2).enumerate() {
@@ -337,9 +351,11 @@ fn simplify_lines(lines: Vec<(Vec<Coord<f64>>, bool)>, tolerance: f64) -> Vec<Ve
     Simplifier {
         lines: lines
             .into_iter()
-            .map(|(pts, ring)| Line {
+            .enumerate()
+            .map(|(l, (pts, ring))| Line {
                 pts,
                 min_size: if ring { 4 } else { 2 },
+                keep: keep.contains(&l),
                 result: vec![],
             })
             .collect(),
@@ -439,6 +455,18 @@ mod tests {
         );
         let s = preserve_topology(&p, 100.0);
         assert!(agis_core::geom::vertex_count(&s) >= 4);
+    }
+
+    #[test]
+    fn kept_lines_keep_their_vertices() {
+        let c = |x, y| Coord { x, y };
+        let wiggly = vec![c(0., 0.), c(1., 0.1), c(2., 0.), c(3., 0.1), c(4., 0.)];
+        let above: Vec<_> = wiggly.iter().map(|p| c(p.x, p.y + 5.)).collect();
+        let lines = vec![(above, false), (wiggly.clone(), false)];
+        let keep = std::collections::HashSet::from([1]);
+        let out = simplify_lines_keeping(lines, 1.0, &keep);
+        assert_eq!(out[0].len(), 2, "the other line is simplified");
+        assert_eq!(out[1], wiggly);
     }
 
     #[test]

@@ -137,6 +137,11 @@ pub fn execute(
         info: Map::new(),
         empty: Default::default(),
     };
+    // The layers an overlay reads, to tell the slivers it made from those it was given.
+    let sliver_inputs: Vec<String> = ["input", "overlay", "mask"]
+        .iter()
+        .filter_map(|k| p.get(*k).and_then(Value::as_str).map(str::to_owned))
+        .collect();
     let layer = match op {
         "reproject" => geometry::reproject(params(op, p)?, &mut ctx),
         "buffer" => geometry::buffer(params(op, p)?, &mut ctx),
@@ -162,6 +167,16 @@ pub fn execute(
         other => Err(unknown_op(other)),
     }?;
     ctx.check_count(layer.features.len(), &format!("`{op}`"))?;
+    if matches!(
+        op,
+        "intersect" | "difference" | "union" | "clip" | "dissolve"
+    ) {
+        let inputs: Vec<&Layer> = sliver_inputs
+            .iter()
+            .filter_map(|n| ctx.layers.layer(n).ok())
+            .collect();
+        overlay::report_slivers(&layer, &inputs, &mut ctx);
+    }
     // An empty layer has no features to name its fields, so a misspelt field passes here and
     // only fails on data that has features.
     for name in ctx.empty.take() {

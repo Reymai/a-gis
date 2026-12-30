@@ -159,12 +159,9 @@ pub(crate) fn centroid(p: CentroidParams, ctx: &mut Ctx) -> Result<Layer> {
 pub(crate) struct SimplifyParams {
     input: String,
     tolerance: f64,
-    #[serde(default = "yes")]
-    preserve_topology: bool,
-}
-
-fn yes() -> bool {
-    true
+    preserve_topology: Option<bool>,
+    /// Keep borders shared by neighbouring polygons shared; by default when they share any.
+    coverage: Option<bool>,
 }
 
 pub(crate) fn simplify(p: SimplifyParams, ctx: &mut Ctx) -> Result<Layer> {
@@ -181,9 +178,54 @@ pub(crate) fn simplify(p: SimplifyParams, ctx: &mut Ctx) -> Result<Layer> {
     {
         ctx.warn(w);
     }
+    let geoms: Vec<Option<&Geometry<f64>>> =
+        layer.features.iter().map(|f| f.geometry.as_ref()).collect();
+    let shared = crate::coverage::shares_borders(&geoms);
+    if p.coverage.unwrap_or(shared) {
+        match crate::coverage::simplify(&geoms, tol) {
+            Some((out, collapsed)) => {
+                if collapsed > 0 {
+                    ctx.warn(format!(
+                        "{collapsed} ring(s) would collapse at tolerance {tol}; they were kept as \
+                         they were, and so were the borders they share with neighbours"
+                    ));
+                }
+                if p.preserve_topology == Some(false) {
+                    ctx.warn(
+                        "`preserve_topology: false` does not apply with `coverage`, which always \
+                         keeps topology; pass `coverage: false` for the plain simplification",
+                    );
+                }
+                ctx.info
+                    .insert("coverage".into(), serde_json::Value::Bool(true));
+                let features = layer
+                    .features
+                    .iter()
+                    .zip(out)
+                    .map(|(f, g)| Feature {
+                        geometry: g,
+                        properties: f.properties.clone(),
+                    })
+                    .collect();
+                return Ok(layer_like(layer, features));
+            }
+            None if p.coverage == Some(true) => {
+                return Err(invalid(
+                    "`coverage` simplification needs a layer of polygons only",
+                ));
+            }
+            None => {}
+        }
+    } else if shared {
+        ctx.warn(format!(
+            "the polygons of `{}` share borders, and `coverage` is false: each is simplified on \
+             its own, so neighbours can drift apart, leaving gaps and overlaps",
+            layer.id
+        ));
+    }
     let simplified = par::map(&layer.features, |_, f| {
         f.geometry.as_ref().map(|g| {
-            if p.preserve_topology {
+            if p.preserve_topology.unwrap_or(true) {
                 tps::preserve_topology(g, tol)
             } else {
                 match g {
