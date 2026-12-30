@@ -18,6 +18,12 @@ use serde::Deserialize;
 pub(crate) struct Reproject {
     input: String,
     crs: u32,
+    #[serde(default = "yes")]
+    densify: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 pub(crate) fn reproject(p: Reproject, ctx: &mut Ctx) -> Result<Layer> {
@@ -38,6 +44,16 @@ pub(crate) fn reproject(p: Reproject, ctx: &mut Ctx) -> Result<Layer> {
             "transformation".into(),
             serde_json::to_value(t).expect("serialisable"),
         );
+    }
+    if p.densify {
+        let (out, shift) = agis_io::reproject_edges(layer, to)?;
+        if let Some(v) = crate::util::edges_info(&shift, &mut ctx.warnings) {
+            ctx.info.insert("edges".into(), v);
+        }
+        return Ok(out);
+    }
+    if let Some(w) = agis_io::crs::edge_warning(&agis_io::crs::edge_shift(layer, to)?) {
+        ctx.warn(format!("{w}; leave `densify` on to keep them in place"));
     }
     agis_io::reproject(layer, to)
 }

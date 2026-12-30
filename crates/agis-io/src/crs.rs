@@ -1,6 +1,7 @@
 //! Coordinate reference systems: the built-in EPSG set (`crs-definitions`), reprojection with
 //! `proj4rs`, datum-shift warnings, and recognising the CRS of a `.prj` or a GeoJSON `crs` member.
 
+use agis_core::geo_types::{Coord, Geometry, LineString, Polygon};
 use agis_core::{Crs, Error, Layer, Result, geom};
 use proj4rs::Proj;
 use serde::Serialize;
@@ -735,7 +736,63 @@ fn proj(crs: Crs) -> Result<Proj> {
     })
 }
 
-/// Reprojects every geometry of a layer into `to`. The layer must have a CRS.
+/// Moves coordinates between two CRSs with proj4rs.
+struct Mover {
+    from: Crs,
+    to: Crs,
+    src: Proj,
+    dst: Proj,
+}
+
+impl Mover {
+    /// `None` when the layer is already in `to`.
+    fn new(layer: &Layer, to: Crs) -> Result<Option<Mover>> {
+        let from = layer.crs.ok_or_else(|| Error::MissingCrs {
+            layer: layer.id.clone(),
+        })?;
+        // Check the target even when there is nothing to do, so a bad code is always reported.
+        let dst = proj(to)?;
+        if from == to {
+            return Ok(None);
+        }
+        let src = proj(from)?;
+        Ok(Some(Mover { from, to, src, dst }))
+    }
+
+    fn apply(&self, c: Coord<f64>) -> std::result::Result<Coord<f64>, String> {
+        let mut p = if self.src.is_latlong() {
+            (c.x.to_radians(), c.y.to_radians(), 0.0)
+        } else {
+            (c.x, c.y, 0.0)
+        };
+        proj4rs::transform::transform(&self.src, &self.dst, &mut p).map_err(|e| e.to_string())?;
+        let (x, y) = if self.dst.is_latlong() {
+            (p.0.to_degrees(), p.1.to_degrees())
+        } else {
+            (p.0, p.1)
+        };
+        if !x.is_finite() || !y.is_finite() {
+            return Err("the result is not a finite number".into());
+        }
+        Ok(Coord { x, y })
+    }
+
+    /// [`Mover::apply`] for a vertex of feature `i`, with an error that names it.
+    fn vertex(&self, i: usize, c: Coord<f64>) -> Result<Coord<f64>> {
+        self.apply(c).map_err(|why| Error::Reproject {
+            from: self.from.epsg,
+            to: self.to.epsg,
+            message: format!(
+                "feature {i}, vertex ({}, {}): {why}; check that the layer's CRS ({}) is right",
+                c.x, c.y, self.from
+            ),
+        })
+    }
+}
+
+/// Reprojects every geometry of a layer into `to`, vertex by vertex: the edges between them are
+/// straight again in the new CRS (as in GDAL and QGIS), see [`reproject_edges`]. The layer must
+/// have a CRS.
 pub fn reproject(layer: &Layer, to: Crs) -> Result<Layer> {
     let mut out = layer.clone();
     reproject_in_place(&mut out, to)?;
@@ -744,51 +801,232 @@ pub fn reproject(layer: &Layer, to: Crs) -> Result<Layer> {
 
 /// Like [`reproject`], without copying the layer.
 pub fn reproject_in_place(layer: &mut Layer, to: Crs) -> Result<()> {
-    let from = layer.crs.ok_or_else(|| Error::MissingCrs {
-        layer: layer.id.clone(),
-    })?;
-    // Check the target even when there is nothing to do, so a bad code is always reported.
-    let dst = proj(to)?;
-    if from == to {
+    let Some(mover) = Mover::new(layer, to)? else {
         return Ok(());
-    }
-    let src = proj(from)?;
-    let (src_deg, dst_deg) = (src.is_latlong(), dst.is_latlong());
+    };
     for (i, f) in layer.features.iter_mut().enumerate() {
-        let Some(g) = f.geometry.as_mut() else {
-            continue;
-        };
-        geom::try_map_coords(g, &mut |c| {
-            let (x, y) = (c.x, c.y);
-            let mut p = if src_deg {
-                (x.to_radians(), y.to_radians(), 0.0)
-            } else {
-                (x, y, 0.0)
-            };
-            let bad = |why: String| Error::Reproject {
-                from: from.epsg,
-                to: to.epsg,
-                message: format!(
-                    "feature {i}, vertex ({x}, {y}): {why}; check that the layer's CRS \
-                     ({from}) is right"
-                ),
-            };
-            proj4rs::transform::transform(&src, &dst, &mut p).map_err(|e| bad(e.to_string()))?;
-            let (nx, ny) = if dst_deg {
-                (p.0.to_degrees(), p.1.to_degrees())
-            } else {
-                (p.0, p.1)
-            };
-            if !nx.is_finite() || !ny.is_finite() {
-                return Err(bad("the result is not a finite number".into()));
-            }
-            c.x = nx;
-            c.y = ny;
-            Ok(())
-        })?;
+        if let Some(g) = f.geometry.as_mut() {
+            geom::try_map_coords(g, &mut |c| {
+                *c = mover.vertex(i, *c)?;
+                Ok(())
+            })?;
+        }
     }
     layer.crs = Some(to);
     Ok(())
+}
+
+/// How far a straight edge may move, in metres, before [`reproject_edges`] adds vertices to it.
+pub const EDGE_TOLERANCE_M: f64 = 0.1;
+
+/// Edges shorter than this (in metres) are not checked: their shift is about
+/// length² · tan(latitude) / (8 · Earth radius), 1 cm at 57° for 500 m.
+const SHORT_EDGE_M: f64 = 500.0;
+
+/// An edge is halved at most this many times (1024 pieces).
+const MAX_HALVINGS: u32 = 10;
+
+/// Most vertices [`reproject_edges`] adds to a layer, so that a dense layer of long edges cannot
+/// exhaust memory.
+const MAX_ADDED_VERTICES: usize = 2_000_000;
+
+const METRES_PER_DEGREE: f64 = 111_320.0;
+
+/// What reprojection does to the straight edges of a layer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct EdgeShift {
+    /// Vertices added to keep edges in place.
+    pub added_vertices: usize,
+    /// How far the edges move, in metres, when only their ends are reprojected.
+    pub max_shift_m: f64,
+    /// Whether some edges were left straight because the layer would have become too large.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
+}
+
+/// Like [`reproject`], but keeps edges in place: an edge that is straight in the CRS of the
+/// layer is a curve in `to`, so where that curve is over [`EDGE_TOLERANCE_M`] from the straight
+/// line between the reprojected ends, vertices are added along it. Existing vertices stay, and
+/// an edge shared by two features gets the same vertices in both.
+pub fn reproject_edges(layer: &Layer, to: Crs) -> Result<(Layer, EdgeShift)> {
+    walk_edges(layer, to, true)
+}
+
+/// How far the edges of a layer move when [`reproject`] takes only their vertices into `to`.
+pub fn edge_shift(layer: &Layer, to: Crs) -> Result<EdgeShift> {
+    Ok(walk_edges(layer, to, false)?.1)
+}
+
+/// Reprojects edge by edge; without `densify` it only measures the shift.
+fn walk_edges(layer: &Layer, to: Crs, densify: bool) -> Result<(Layer, EdgeShift)> {
+    let mut out = layer.clone();
+    let mut shift = EdgeShift::default();
+    let Some(mover) = Mover::new(layer, to)? else {
+        return Ok((out, shift));
+    };
+    for (i, f) in out.features.iter_mut().enumerate() {
+        if let Some(g) = f.geometry.as_mut() {
+            let mut edges = Edges {
+                mover: &mover,
+                feature: i,
+                densify,
+                shift: &mut shift,
+            };
+            edges.geometry(g)?;
+        }
+    }
+    out.crs = Some(to);
+    Ok((out, shift))
+}
+
+struct Edges<'a> {
+    mover: &'a Mover,
+    feature: usize,
+    densify: bool,
+    shift: &'a mut EdgeShift,
+}
+
+impl Edges<'_> {
+    fn geometry(&mut self, g: &mut Geometry<f64>) -> Result<()> {
+        match g {
+            Geometry::LineString(l) => self.line(l),
+            Geometry::MultiLineString(m) => m.0.iter_mut().try_for_each(|l| self.line(l)),
+            Geometry::Polygon(p) => self.polygon(p),
+            Geometry::MultiPolygon(m) => m.0.iter_mut().try_for_each(|p| self.polygon(p)),
+            Geometry::GeometryCollection(c) => c.0.iter_mut().try_for_each(|g| self.geometry(g)),
+            other => geom::try_map_coords(other, &mut |c| {
+                *c = self.mover.vertex(self.feature, *c)?;
+                Ok(())
+            }),
+        }
+    }
+
+    fn polygon(&mut self, p: &mut Polygon<f64>) -> Result<()> {
+        let (mut exterior, mut interiors) =
+            std::mem::replace(p, Polygon::new(LineString(vec![]), vec![])).into_inner();
+        self.line(&mut exterior)?;
+        interiors.iter_mut().try_for_each(|l| self.line(l))?;
+        *p = Polygon::new(exterior, interiors);
+        Ok(())
+    }
+
+    fn line(&mut self, l: &mut LineString<f64>) -> Result<()> {
+        let mut out = Vec::with_capacity(l.0.len());
+        let mut previous: Option<(Coord<f64>, Coord<f64>)> = None;
+        for &c in &l.0 {
+            let moved = self.mover.vertex(self.feature, c)?;
+            if let Some((a, moved_a)) = previous {
+                self.edge(a, c, moved_a, moved, 0, &mut out);
+            }
+            out.push(moved);
+            previous = Some((c, moved));
+        }
+        l.0 = out;
+        Ok(())
+    }
+
+    /// Pushes the vertices to add between the ends `a` and `b` (at `ma` and `mb` in the new
+    /// CRS), in order. Halving takes the same points in both directions of an edge.
+    fn edge(
+        &mut self,
+        a: Coord<f64>,
+        b: Coord<f64>,
+        ma: Coord<f64>,
+        mb: Coord<f64>,
+        depth: u32,
+        out: &mut Vec<Coord<f64>>,
+    ) {
+        // An edge of over 180 degrees is a jump across the antimeridian, not a line.
+        if length_m(a, b, &self.mover.src) < SHORT_EDGE_M
+            || is_jump(a, b, &self.mover.src)
+            || is_jump(ma, mb, &self.mover.dst)
+        {
+            return;
+        }
+        // The curve can cross the straight line (an edge over the central meridian), so the
+        // middle alone is not enough. Points the projection cannot take leave the edge as is.
+        let middle = middle_of(a, b);
+        let Ok(moved) = self.mover.apply(middle) else {
+            return;
+        };
+        let mut gap = self.gap(moved, ma, mb);
+        for end in [a, b] {
+            if let Ok(q) = self.mover.apply(middle_of(end, middle)) {
+                gap = gap.max(self.gap(q, ma, mb));
+            }
+        }
+        if depth == 0 {
+            self.shift.max_shift_m = self.shift.max_shift_m.max(gap);
+        }
+        if !self.densify || gap <= EDGE_TOLERANCE_M || depth == MAX_HALVINGS {
+            return;
+        }
+        if self.shift.added_vertices >= MAX_ADDED_VERTICES {
+            self.shift.incomplete = true;
+            return;
+        }
+        self.shift.added_vertices += 1;
+        self.edge(a, middle, ma, moved, depth + 1, out);
+        out.push(moved);
+        self.edge(middle, b, moved, mb, depth + 1, out);
+    }
+
+    /// Distance of `p` from the segment `a`-`b` in the new CRS, in metres.
+    fn gap(&self, p: Coord<f64>, a: Coord<f64>, b: Coord<f64>) -> f64 {
+        let crs = &self.mover.dst;
+        // Compare in metres, or in degrees with longitudes shortened as on the ground.
+        let sx = if crs.is_latlong() {
+            p.y.to_radians().cos()
+        } else {
+            1.0
+        };
+        let (dx, dy) = ((b.x - a.x) * sx, b.y - a.y);
+        let (px, py) = ((p.x - a.x) * sx, p.y - a.y);
+        let length2 = dx * dx + dy * dy;
+        let t = if length2 > 0.0 {
+            ((px * dx + py * dy) / length2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let d = (px - t * dx).hypot(py - t * dy);
+        if crs.is_latlong() {
+            d * METRES_PER_DEGREE
+        } else {
+            d * crs.to_meter()
+        }
+    }
+}
+
+fn middle_of(a: Coord<f64>, b: Coord<f64>) -> Coord<f64> {
+    Coord {
+        x: (a.x + b.x) / 2.0,
+        y: (a.y + b.y) / 2.0,
+    }
+}
+
+/// Approximate length in metres, enough to compare with a tolerance.
+fn length_m(a: Coord<f64>, b: Coord<f64>, crs: &Proj) -> f64 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    if crs.is_latlong() {
+        let lat = ((a.y + b.y) / 2.0).to_radians();
+        (dx * lat.cos()).hypot(dy) * METRES_PER_DEGREE
+    } else {
+        dx.hypot(dy) * crs.to_meter()
+    }
+}
+
+fn is_jump(a: Coord<f64>, b: Coord<f64>, crs: &Proj) -> bool {
+    crs.is_latlong() && (b.x - a.x).abs() > 180.0
+}
+
+/// A warning for a layer whose edges were left straight and moved by a metre or more.
+pub fn edge_warning(shift: &EdgeShift) -> Option<String> {
+    (shift.max_shift_m >= 1.0).then(|| {
+        format!(
+            "only vertices were reprojected, so long edges moved by up to {:.1} m between them",
+            shift.max_shift_m
+        )
+    })
 }
 
 /// OGC WKT of a CRS, written to `.prj` files.
@@ -1211,5 +1449,76 @@ mod tests {
         assert!(err.contains("65535") && err.contains("4326"), "{err}");
         let err = info(Crs::epsg(1)).unwrap_err().to_string();
         assert!(err.contains("built-in EPSG set"), "{err}");
+    }
+
+    fn lines(crs: Crs, lines: Vec<Vec<(f64, f64)>>) -> Layer {
+        Layer {
+            id: "l".into(),
+            crs: Some(crs),
+            features: lines
+                .into_iter()
+                .map(|l| agis_core::Feature {
+                    geometry: Some(Geometry::LineString(l.into())),
+                    properties: Default::default(),
+                })
+                .collect(),
+        }
+    }
+
+    fn coords(layer: &Layer, i: usize) -> Vec<Coord<f64>> {
+        match layer.features[i].geometry.as_ref().unwrap() {
+            Geometry::LineString(l) => l.0.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn long_edges_stay_in_place() {
+        let (a, b) = ((23.0, 57.0), (25.5, 57.3));
+        let layer = lines(Crs::WGS84, vec![vec![a, b], vec![b, a]]);
+        let (out, shift) = reproject_edges(&layer, Crs::LKS92).unwrap();
+        let (there, mut back) = (coords(&out, 0), coords(&out, 1));
+        assert!(shift.max_shift_m > 100.0 && !shift.incomplete, "{shift:?}");
+        assert_eq!(shift.added_vertices, there.len() + back.len() - 4);
+        // Both directions of a shared border get the same vertices.
+        back.reverse();
+        assert_eq!(there, back);
+        // Points of the true edge are within the tolerance of the new line.
+        let mover = Mover::new(&layer, Crs::LKS92).unwrap().unwrap();
+        for i in 0..=1000 {
+            let t = f64::from(i) / 1000.0;
+            let c = Coord {
+                x: a.0 + t * (b.0 - a.0),
+                y: a.1 + t * (b.1 - a.1),
+            };
+            let p = mover.apply(c).unwrap();
+            let off = there
+                .windows(2)
+                .map(|w| {
+                    let (d, q) = (w[1] - w[0], p - w[0]);
+                    let u = ((q.x * d.x + q.y * d.y) / (d.x * d.x + d.y * d.y)).clamp(0.0, 1.0);
+                    (q.x - u * d.x).hypot(q.y - u * d.y)
+                })
+                .fold(f64::INFINITY, f64::min);
+            assert!(off <= EDGE_TOLERANCE_M * 1.05, "{off} m at {t}");
+        }
+        // Measuring alone gives the same shift and leaves the vertices alone.
+        let measured = edge_shift(&layer, Crs::LKS92).unwrap();
+        assert_eq!(measured.added_vertices, 0);
+        assert_eq!(measured.max_shift_m, shift.max_shift_m);
+    }
+
+    #[test]
+    fn edges_that_need_no_vertices_get_none() {
+        // Short; along a meridian to Mercator (straight in both); over the antimeridian.
+        for (to, line) in [
+            (3059, vec![(24.1, 56.9), (24.105, 56.902)]),
+            (3857, vec![(24.0, 56.0), (24.0, 58.0)]),
+            (3857, vec![(179.9, 10.0), (-179.9, 10.0)]),
+        ] {
+            let (out, shift) =
+                reproject_edges(&lines(Crs::WGS84, vec![line]), Crs::epsg(to)).unwrap();
+            assert_eq!(coords(&out, 0).len(), 2, "{to}: {shift:?}");
+        }
     }
 }

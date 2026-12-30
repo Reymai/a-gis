@@ -445,7 +445,12 @@ fn op_dissolve_all() {
 fn op_intersect_with_zones() {
     let mut d = Data::default()
         .with("apkaimes", open("riga/apkaimes_lks92.shp"))
-        .with("zones", open("riga/delivery_zones_synthetic.geojson"));
+        .with("zones_wgs84", open("riga/delivery_zones_synthetic.geojson"));
+    // QGIS reprojects only the vertices of the zones, so the comparison does too.
+    let mut zones =
+        d.run(json!({"op": "reproject", "input": "zones_wgs84", "crs": 3059, "densify": false}));
+    zones.id = "zones".into();
+    d = d.with("zones", zones);
     let out =
         d.run(json!({"op": "intersect", "input": "apkaimes", "overlay": "zones", "prefix": "z_"}));
     let expected = open("reference/op_intersect_zones_lks92.geojson");
@@ -466,7 +471,7 @@ fn op_intersect_with_zones() {
             actual[&k].geometry.as_ref().unwrap(),
             e.geometry.as_ref().unwrap(),
         );
-        // The zones are reprojected from WGS84, as QGIS does; edges match within 1 mm, so
+        // Edges match within 1 mm, so
         // areas within 1e-6 or a square millimetre per metre of boundary.
         let diff = (area(ga) - area(ge)).abs();
         assert!(

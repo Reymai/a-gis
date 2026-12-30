@@ -749,3 +749,28 @@ fn engine_versions_are_known() {
     let done = agis_io::export_with(&src, &dir.path().join("e.geojson"), &wgs).unwrap();
     assert_eq!(done.engine, Some(agis_io::crs::ENGINE));
 }
+
+#[test]
+fn export_warns_when_long_edges_move() {
+    let zones = agis_io::open(&path("riga/delivery_zones_synthetic.geojson")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let export = |layer: &Layer, crs: u32| {
+        let opts = ExportOptions {
+            crs: Some(Crs::epsg(crs)),
+            ..Default::default()
+        };
+        let file = dir.path().join(format!("{}_{crs}.geojson", layer.id));
+        agis_io::export_with(layer, &file, &opts).unwrap().warnings
+    };
+    let moved = |w: &[String]| {
+        w.iter()
+            .any(|w| w.contains("long edges moved by up to 5.9 m"))
+    };
+    let w = export(&zones, 3059);
+    assert!(moved(&w), "{w:?}");
+    // Once `reproject` has added vertices, the way back is quiet.
+    let (mut dense, _) = agis_io::reproject_edges(&zones, Crs::LKS92).unwrap();
+    dense.id = "dense".into();
+    let w = export(&dense, 4326);
+    assert!(!w.iter().any(|w| w.contains("long edges")), "{w:?}");
+}

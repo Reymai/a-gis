@@ -1,9 +1,9 @@
 //! Property tests on random geometries (the spec's list, and a few more invariants).
 
-use agis_core::geo_types::{Coord, Geometry, LineString, Point, Polygon};
+use agis_core::geo_types::{Coord, Geometry, Line, LineString, Point, Polygon};
 use agis_core::{Crs, Feature, Layer, geom};
 use agis_ops::{Layers, Limits};
-use geo::{Area, Contains, Intersects};
+use geo::{Area, Contains, Distance, Euclidean, Intersects};
 use proptest::prelude::*;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -112,18 +112,23 @@ proptest! {
         let back = exec(vec![Layer { id: "a".into(), ..wgs }], "reproject", json!({"input": "a", "crs": 3059}));
         let mut original = vec![];
         geom::for_each_coord(&g, &mut |c| original.push(c));
+        // Every vertex comes back, in order; those added between them are within the tolerance
+        // of the edge (0.1 m each way).
         let mut i = 0;
         geom::for_each_coord(back.features[0].geometry.as_ref().unwrap(), &mut |c| {
-            let o = original[i];
-            assert!((c.x - o.x).abs() < 1e-3 && (c.y - o.y).abs() < 1e-3, "{c:?} vs {o:?}");
-            i += 1;
+            if i < original.len() && (c.x - original[i].x).hypot(c.y - original[i].y) < 1e-3 {
+                i += 1;
+                return;
+            }
+            let (a, b) = (original[i - 1], original[i]);
+            let off = Euclidean.distance(&Point(c), &Line::new(a, b));
+            assert!(off < 0.21, "{c:?} is {off} m from the edge {a:?} {b:?}");
         });
         prop_assert_eq!(i, original.len());
     }
 
     #[test]
     fn simplify_keeps_vertices_within_tolerance(a in star(), tol in 1.0..500.0f64) {
-        use geo::{Distance, Euclidean};
         let g = Geometry::Polygon(a);
         let out = exec(vec![layer("a", Crs::LKS92, vec![g.clone()])], "simplify", json!({"input": "a", "tolerance": tol}));
         let s = out.features[0].geometry.clone().unwrap();

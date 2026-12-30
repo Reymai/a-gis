@@ -134,14 +134,36 @@ pub(crate) fn align<'a>(
     }
     let t = agis_io::crs::transformation(from, to)?;
     ctx.warnings.extend(agis_io::crs::shift_warning(&t));
-    let entry = serde_json::json!({ "layer": other.id, "transformation": t });
+    let (out, shift) = agis_io::reproject_edges(other, to)?;
+    let mut entry = serde_json::json!({ "layer": other.id, "transformation": t });
+    if let Some(v) = edges_info(&shift, &mut ctx.warnings) {
+        entry["edges"] = v;
+    }
     match ctx.info.get_mut("aligned") {
         Some(Value::Array(a)) => a.push(entry),
         _ => {
             ctx.info.insert("aligned".into(), Value::Array(vec![entry]));
         }
     }
-    agis_io::reproject(other, to).map(Cow::Owned)
+    Ok(Cow::Owned(out))
+}
+
+/// What the answer says about the vertices a reprojection added to long edges; `None` when it
+/// added none.
+pub(crate) fn edges_info(shift: &agis_io::EdgeShift, warnings: &mut Vec<String>) -> Option<Value> {
+    if shift.incomplete {
+        warnings.push(format!(
+            "vertices were added to long edges only up to {} in all; the other edges stay \
+             straight and can be up to {:.1} m off",
+            shift.added_vertices, shift.max_shift_m
+        ));
+    }
+    (shift.added_vertices > 0).then(|| {
+        serde_json::json!({
+            "added_vertices": shift.added_vertices,
+            "max_shift_m": (shift.max_shift_m * 100.0).round() / 100.0,
+        })
+    })
 }
 
 /// Polygonal geometries as a multipolygon; `None` for anything else.

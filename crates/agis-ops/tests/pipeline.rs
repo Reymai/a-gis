@@ -1331,3 +1331,59 @@ fn long_narrow_features_are_not_slivers_but_thin_gaps_are() {
         "{w}"
     );
 }
+
+/// Addresses per zone, by the zone's name.
+fn addresses_by_zone(s: &mut Session, points: &str, zones: &str) -> Vec<(String, usize)> {
+    let joined = format!("in_{zones}_{points}");
+    run(
+        s,
+        step(
+            json!({"op": "spatial_join", "input": points, "join": zones, "predicate": "within", "fields": ["depot"], "as": joined}),
+        ),
+    )
+    .unwrap();
+    let mut n = std::collections::BTreeMap::new();
+    for f in &s.get(&joined).unwrap().features {
+        *n.entry(f.properties["depot"].as_str().unwrap_or("none").to_string())
+            .or_insert(0) += 1;
+    }
+    n.into_iter().collect()
+}
+
+#[test]
+fn reprojecting_zones_keeps_their_long_borders_in_place() {
+    // An address 1.3 m inside a border of several kilometres: the border must not jump over it.
+    let mut s = example_session();
+    s.insert(open("riga/delivery_zones_synthetic.geojson", "zones_wgs84"));
+    let expected = addresses_by_zone(&mut s, "addresses_wgs84", "zones_wgs84");
+    let answer = run(
+        &mut s,
+        step(json!({"op": "reproject", "input": "zones_wgs84", "crs": 3059, "as": "zones_m"})),
+    )
+    .unwrap();
+    let edges = &answer["layers"][0]["edges"];
+    assert!(edges["added_vertices"].as_u64().unwrap() > 0, "{answer}");
+    let shift = edges["max_shift_m"].as_f64().unwrap();
+    assert!((5.0..7.0).contains(&shift), "{answer}");
+    assert_eq!(addresses_by_zone(&mut s, "addresses", "zones_m"), expected);
+    // The same when a step aligns the zones itself.
+    assert_eq!(
+        addresses_by_zone(&mut s, "addresses", "zones_wgs84"),
+        expected
+    );
+
+    let answer = run(
+        &mut s,
+        step(
+            json!({"op": "reproject", "input": "zones_wgs84", "crs": 3059, "densify": false, "as": "zones_v"}),
+        ),
+    )
+    .unwrap();
+    assert!(
+        answer["layers"][0]["warnings"]
+            .to_string()
+            .contains("only vertices"),
+        "{answer}"
+    );
+    assert_ne!(addresses_by_zone(&mut s, "addresses", "zones_v"), expected);
+}

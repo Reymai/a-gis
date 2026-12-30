@@ -67,8 +67,15 @@ macro_rules! sliver_note {
 pub const CATALOG: &[OpDoc] = &[
     OpDoc {
         name: "reproject",
-        does: "Moves a layer into another CRS. The answer's `transformation` gives the method (projection only, null datum shift, Helmert, unsupported grid) and its accuracy in metres (null when unknown).",
-        params: &[INPUT, ("crs", "EPSG code to reproject into (required)")],
+        does: "Moves a layer into another CRS. The answer's `transformation` gives the method (projection only, null datum shift, Helmert, unsupported grid) and its accuracy in metres (null when unknown). A straight edge becomes a curve in another CRS, so vertices are added to long edges that would move by over 0.1 m; `edges` gives their number and the largest shift this avoided.",
+        params: &[
+            INPUT,
+            ("crs", "EPSG code to reproject into (required)"),
+            (
+                "densify",
+                "add those vertices (default true); false moves only the existing vertices",
+            ),
+        ],
         example: r#"{"op": "reproject", "input": "addresses_wgs84", "crs": 3059, "as": "addresses_m"}"#,
     },
     OpDoc {

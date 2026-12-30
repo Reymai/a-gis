@@ -17,7 +17,7 @@ mod format_shp;
 mod output;
 
 pub use archive::{DEFAULT_MAX_BYTES, ReadLimits};
-pub use crs::{CrsInfo, reproject, reproject_in_place};
+pub use crs::{CrsInfo, EdgeShift, reproject, reproject_edges, reproject_in_place};
 pub use format_csv::CsvColumns;
 pub use output::WritePolicy;
 
@@ -404,6 +404,11 @@ fn encode(
                 let t = crs::transformation(from, to)?;
                 warnings.extend(crs::shift_warning(&t));
                 transformation = Some(t);
+            }
+            if let Some(w) = crs::edge_warning(&crs::edge_shift(layer, to)?) {
+                warnings.push(format!(
+                    "{w}; run the `reproject` operation before the export to keep them in place"
+                ));
             }
             reprojected = reproject(layer, to)?;
             &reprojected
