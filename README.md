@@ -46,6 +46,7 @@ the method and its accuracy in metres, or null when unknown. Errors say how to f
 A straight edge between two vertices is a curve in another CRS, so operations add vertices to long
 edges that would otherwise move by over 0.1 m, and report them under `edges`. `export` and maps move
 only the vertices, as GDAL and QGIS do; `export` warns when an edge moves by a metre or more.
+To compare such a file with its source, `reproject` it back with `"densify": false` first.
 
 The built-in EPSG set includes LKS-2020 (EPSG:10305/10306, in force in Latvia since 1 October 2026).
 Between LKS-92 and LKS-2020 A-GIS applies a null shift and says so: the two differ by about

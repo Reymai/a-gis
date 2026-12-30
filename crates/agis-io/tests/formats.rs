@@ -769,7 +769,7 @@ fn export_warns_when_long_edges_move() {
     let w = export(&zones, 3059);
     assert!(moved(&w), "{w:?}");
     // Once `reproject` has added vertices, the way back is quiet.
-    let (mut dense, _) = agis_io::reproject_edges(&zones, Crs::LKS92).unwrap();
+    let (mut dense, _) = agis_io::reproject_edges(&zones, Crs::LKS92, true).unwrap();
     dense.id = "dense".into();
     let w = export(&dense, 4326);
     assert!(!w.iter().any(|w| w.contains("long edges")), "{w:?}");

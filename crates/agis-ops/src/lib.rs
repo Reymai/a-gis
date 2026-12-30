@@ -73,7 +73,7 @@ pub const CATALOG: &[OpDoc] = &[
             ("crs", "EPSG code to reproject into (required)"),
             (
                 "densify",
-                "add those vertices (default true); false moves only the existing vertices",
+                "add those vertices (default true); false moves only the existing vertices, for a layer whose edges are straight in the new CRS, such as a file `export` wrote in another CRS",
             ),
         ],
         example: r#"{"op": "reproject", "input": "addresses_wgs84", "crs": 3059, "as": "addresses_m"}"#,

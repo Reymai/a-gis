@@ -1374,6 +1374,13 @@ fn reprojecting_zones_keeps_their_long_borders_in_place() {
 
     let answer = run(
         &mut s,
+        step(json!({"op": "aggregate", "input": "addresses", "source": "zones_wgs84", "as": "n"})),
+    )
+    .unwrap();
+    assert_eq!(&answer["layers"][0]["aligned"][0]["edges"], edges);
+
+    let answer = run(
+        &mut s,
         step(
             json!({"op": "reproject", "input": "zones_wgs84", "crs": 3059, "densify": false, "as": "zones_v"}),
         ),
@@ -1386,4 +1393,31 @@ fn reprojecting_zones_keeps_their_long_borders_in_place() {
         "{answer}"
     );
     assert_ne!(addresses_by_zone(&mut s, "addresses", "zones_v"), expected);
+}
+
+#[test]
+fn edges_that_stay_off_are_a_warning() {
+    let mut s = Session::new();
+    for (id, line) in [
+        ("diagonal", vec![(-85.0, -85.0), (85.0, 85.0)]),
+        ("jump", vec![(179.0, 10.0), (-179.0, 12.0)]),
+    ] {
+        s.insert(Layer {
+            id: id.into(),
+            crs: Some(Crs::WGS84),
+            features: vec![Feature {
+                geometry: Some(Geometry::LineString(line.into())),
+                properties: Map::new(),
+            }],
+        });
+    }
+    for (id, text) in [("diagonal", "still up to"), ("jump", "antimeridian")] {
+        let answer = run(
+            &mut s,
+            step(json!({"op": "reproject", "input": id, "crs": 3857, "as": "m"})),
+        )
+        .unwrap();
+        let w = answer["layers"][0]["warnings"].to_string();
+        assert!(w.contains(text), "{id}: {answer}");
+    }
 }

@@ -405,12 +405,15 @@ fn encode(
                 warnings.extend(crs::shift_warning(&t));
                 transformation = Some(t);
             }
-            if let Some(w) = crs::edge_warning(&crs::edge_shift(layer, to)?) {
+            let shift;
+            (reprojected, shift) = reproject_edges(layer, to, false)?;
+            if let Some(w) = crs::edge_warning(&shift) {
                 warnings.push(format!(
-                    "{w}; run the `reproject` operation before the export to keep them in place"
+                    "{w}; run the `reproject` operation before the export to keep them in place. \
+                     To compare this file with its source later, `reproject` it back with \
+                     `densify` false"
                 ));
             }
-            reprojected = reproject(layer, to)?;
             &reprojected
         }
         _ => layer,

@@ -45,17 +45,15 @@ pub(crate) fn reproject(p: Reproject, ctx: &mut Ctx) -> Result<Layer> {
             serde_json::to_value(t).expect("serialisable"),
         );
     }
+    let (out, shift) = agis_io::reproject_edges(layer, to, p.densify)?;
     if p.densify {
-        let (out, shift) = agis_io::reproject_edges(layer, to)?;
         if let Some(v) = crate::util::edges_info(&shift, &mut ctx.warnings) {
             ctx.info.insert("edges".into(), v);
         }
-        return Ok(out);
-    }
-    if let Some(w) = agis_io::crs::edge_warning(&agis_io::crs::edge_shift(layer, to)?) {
+    } else if let Some(w) = agis_io::crs::edge_warning(&shift) {
         ctx.warn(format!("{w}; leave `densify` on to keep them in place"));
     }
-    agis_io::reproject(layer, to)
+    Ok(out)
 }
 
 #[derive(Deserialize)]

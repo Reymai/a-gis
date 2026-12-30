@@ -134,7 +134,7 @@ pub(crate) fn align<'a>(
     }
     let t = agis_io::crs::transformation(from, to)?;
     ctx.warnings.extend(agis_io::crs::shift_warning(&t));
-    let (out, shift) = agis_io::reproject_edges(other, to)?;
+    let (out, shift) = agis_io::reproject_edges(other, to, true)?;
     let mut entry = serde_json::json!({ "layer": other.id, "transformation": t });
     if let Some(v) = edges_info(&shift, &mut ctx.warnings) {
         entry["edges"] = v;
@@ -151,11 +151,19 @@ pub(crate) fn align<'a>(
 /// What the answer says about the vertices a reprojection added to long edges; `None` when it
 /// added none.
 pub(crate) fn edges_info(shift: &agis_io::EdgeShift, warnings: &mut Vec<String>) -> Option<Value> {
-    if shift.incomplete {
+    if shift.left_m > agis_io::crs::EDGE_TOLERANCE_M {
         warnings.push(format!(
-            "vertices were added to long edges only up to {} in all; the other edges stay \
-             straight and can be up to {:.1} m off",
-            shift.added_vertices, shift.max_shift_m
+            "vertices were added to long edges, but some are still up to {:.1} m off: keeping all \
+             within {} m would take too many vertices",
+            shift.left_m,
+            agis_io::crs::EDGE_TOLERANCE_M
+        ));
+    }
+    if shift.unchecked_edges > 0 {
+        warnings.push(format!(
+            "{} long edges span over 180° of longitude, cross the antimeridian or cross places \
+             this CRS cannot show; they were left straight and can be far off",
+            shift.unchecked_edges
         ));
     }
     (shift.added_vertices > 0).then(|| {
