@@ -1554,7 +1554,6 @@ fn masks_may_mix_winding_orders() {
         )
         .unwrap();
         let area = total(&s, &out, "area_m2");
-        // `area` is geodesic: LKS-92 scales areas by up to 0.08 %.
-        assert!((area - expected).abs() < 0.001 * expected, "{step}: {area}");
+        assert!((area - expected).abs() < 0.01, "{step}: {area}");
     }
 }
