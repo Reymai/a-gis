@@ -72,7 +72,8 @@ Lead with the answer in the user's terms, rounded to what the data supports: "18
 - for an analysis (not for a plain conversion), the pipeline: one JSON with the `inputs`, all the
   `steps` you kept and the `outputs`. The user can save it in the data folder as `pipeline.json` and
   run it again with `npx @a-gis/cli@VERSION run pipeline.json --overwrite`, where VERSION is
-  `engine.agis` from an answer of `run` (leave `@VERSION` out if no answer had it). Without `--overwrite` it stops when the output files exist.
+  `engine.agis` from an answer of `run` (leave `@VERSION` out if no answer had it).
+  Without `--overwrite` it stops when the output files exist.
 
 ```json
 {

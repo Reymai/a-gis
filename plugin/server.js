@@ -4,11 +4,20 @@
 
 const { realpathSync } = require("node:fs");
 const { homedir } = require("node:os");
-const { isAbsolute, relative } = require("node:path");
+const { isAbsolute, relative, resolve } = require("node:path");
+
+/** The path without links; the path itself when it does not exist, as HOME in some containers. */
+function real(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
 
 const root = process.env.CLAUDE_PROJECT_DIR || process.cwd();
 // The server may read and write everything under its root: never the home folder or one above it.
-const toHome = relative(realpathSync(root), realpathSync(homedir()));
+const toHome = relative(real(root), real(homedir()));
 if (!toHome.startsWith("..") && !isAbsolute(toHome)) {
   console.error(`A-GIS does not work on ${root}, because your whole home folder is inside. ` +
     "Start Claude Code in the folder with your data.");
