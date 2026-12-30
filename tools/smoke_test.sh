@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Checks that a built `agis` starts and works: version, reading, drawing, the MCP server.
+# Checks that a built `agis` starts and works: version, reading, a pipeline, drawing, the
+# MCP server.
 # Usage: tools/smoke_test.sh path/to/agis
 set -euo pipefail
 
@@ -14,6 +15,9 @@ got=$("$agis" --version)
 
 "$agis" open "$root/testdata/riga/apkaimes_lks92.zip" > "$work/open.json"
 grep -q '3059' "$work/open.json"
+
+"$agis" run "$root/testdata/pipelines/s2_shop_candidates.json" > "$work/run.json"
+grep -q 'large_candidates' "$work/run.json"
 
 "$agis" render "$root/testdata/riga/apkaimes_lks92.zip" -o "$work/map.png" > /dev/null
 test -s "$work/map.png"

@@ -12,10 +12,17 @@ on:
       - Cargo.lock
       - crates/*/Cargo.toml
       - rust-toolchain.toml
+      - tools/archive_readme.md
       - tools/package_release.sh
       - tools/smoke_test.sh
       - tools/third_party_licenses.py
+  schedule:
+    - cron: "0 7 * * 1" # weekly: source growth can push another platform over the size limit
   workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -62,6 +69,7 @@ jobs:
         if: endsWith(matrix.target, '-musl')
         run: sudo apt-get update -qq && sudo apt-get install -y musl-tools
       - run: cargo build --locked --release -p agis-cli --target "$TARGET"
+      - run: cargo test --locked --workspace --target "$TARGET"
       - name: Check binary size
         run: |
           bin="target/$TARGET/release/agis"
@@ -79,14 +87,17 @@ jobs:
               open /src/testdata/riga/apkaimes_lks92.zip > /dev/null
             echo "ok: $image"
           done
-      - name: The signature is valid
-        if: endsWith(matrix.target, '-darwin')
+      - name: Needs no Visual C++ redistributable
+        if: endsWith(matrix.target, '-msvc')
         run: |
-          # The linker signs arm64 binaries ad hoc; Intel ones start without a signature.
-          codesign -dv "target/$TARGET/release/agis" || true
-          if [ "$TARGET" = aarch64-apple-darwin ]; then
-            codesign --verify --strict "target/$TARGET/release/agis"
+          # The runner has the redistributable, so starting proves nothing: look at the imports.
+          if grep -aoiE '(vcruntime|msvcp|api-ms-win-crt)[a-z0-9_-]*\.dll' "target/$TARGET/release/agis.exe"; then
+            echo "the C runtime is not static"; exit 1
           fi
+      - name: The ad-hoc signature is valid
+        if: matrix.target == 'aarch64-apple-darwin'
+        # arm64 macOS refuses unsigned binaries; the linker signs them. Intel ones need none.
+        run: codesign --verify --strict --verbose "target/$TARGET/release/agis"
       - name: Package
         run: tools/package_release.sh "$TARGET"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -103,7 +114,14 @@ jobs:
       contents: write # create the draft release
       id-token: write # sign the provenance attestation
       attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
+      - name: The tagged commit is on main
+        run: |
+          status=$(gh api "repos/$GH_REPO/compare/main...$GITHUB_SHA" --jq .status)
+          case "$status" in identical|behind) ;; *) echo "$GITHUB_SHA is not on main ($status)"; exit 1 ;; esac
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { path: dist, merge-multiple: true }
       - name: Checksums
@@ -111,7 +129,9 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with: { subject-path: "dist/agis-*" }
       - name: Draft release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --generate-notes --title "A-GIS $GITHUB_REF_NAME"
+        run: |
+          # v0.1.0-rc1 and the like must not become the "Latest" release when published.
+          flags=()
+          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --generate-notes \
+            --title "A-GIS $GITHUB_REF_NAME" "${flags[@]}"
