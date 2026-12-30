@@ -2,7 +2,9 @@
 //!
 //! An edge is straight in longitude/latitude, as everywhere else in A-GIS, so what intersects is
 //! at distance 0. Distances search in 3D (Earth-centred coordinates, where neither the poles nor
-//! the antimeridian are special) and measure the closest points with a geodesic. Buffers are made
+//! the antimeridian are special) and measure the closest points with a geodesic. Closest in 3D is closest on the ground
+//! for near features; for those thousands of kilometres apart the distance can be some
+//! decimetres too long. Buffers are made
 //! in azimuthal equidistant projections centred on pieces of the feature at most
 //! [`LOCAL_RADIUS_M`] in radius, where distances from the piece are true.
 
@@ -10,10 +12,12 @@ use crate::index::{Index, Pos, PreparedArea, envelope};
 use crate::ops::overlay::union_all;
 use crate::par;
 use agis_core::geo_types::{Coord, Geometry, LineString, MultiPolygon, Point, Polygon, Rect};
-use agis_core::{Feature, geom};
+use agis_core::{Error, Feature, Layer, Result, geom};
 use geo::algorithm::buffer::{BufferStyle, LineCap, LineJoin};
 use geo::orient::{Direction, Orient};
-use geo::{Bearing, BooleanOps, Buffer, Destination, Distance, Geodesic, Intersects, Simplify};
+use geo::{
+    Bearing, BooleanOps, Buffer, Destination, Distance, Geodesic, Intersects, MapCoords, Simplify,
+};
 use rstar::{AABB, Envelope, PointDistance, RTree, RTreeObject};
 
 type V3 = [f64; 3];
@@ -79,8 +83,13 @@ fn from_ecef(p: V3) -> Coord<f64> {
     }
 }
 
+/// For geodesic calls, which give NaN beyond a pole; layers may hold latitudes a hair past 90°.
+fn on_globe(c: Coord<f64>) -> Point<f64> {
+    Point::new(c.x, c.y.clamp(-90.0, 90.0))
+}
+
 fn ground(a: Coord<f64>, b: Coord<f64>) -> f64 {
-    Geodesic.distance(Point(a), Point(b))
+    Geodesic.distance(on_globe(a), on_globe(b))
 }
 
 /// A lower bound of the geodesic distance between points `chord` metres apart in 3D: no path on
@@ -289,6 +298,69 @@ pub(crate) fn spans_half_the_world(g: &Geometry<f64>) -> bool {
     found
 }
 
+/// Most edge length of one feature that is buffered, and of a layer that is searched, in metres:
+/// 50 and 2,500 times round the Earth. More would take gigabytes of memory, and comes from
+/// broken data rather than from real lines.
+const MAX_BUFFERED_M: f64 = 2e9;
+const MAX_SEARCHED_M: f64 = 1e11;
+
+/// Roughly the length of all edges, in metres; never much less than the true one.
+fn rough_length(g: &Geometry<f64>) -> f64 {
+    let mut sum = 0.0;
+    parts(
+        g,
+        &mut |l| {
+            for w in l.0.windows(2) {
+                let d = w[1] - w[0];
+                // An edge over the equator is longest there.
+                let lat = if w[0].y * w[1].y < 0.0 {
+                    0.0
+                } else {
+                    w[0].y.abs().min(w[1].y.abs())
+                };
+                sum += (d.x * lat.to_radians().cos()).hypot(d.y) * 111_700.0;
+            }
+        },
+        &mut |_| {},
+    );
+    sum
+}
+
+/// Refuses features whose edges go round the Earth too many times to buffer.
+pub(crate) fn check_buffered(features: &[Feature]) -> Result<()> {
+    let lengths = par::map(features, |_, f| {
+        f.geometry.as_ref().map_or(0.0, rough_length)
+    });
+    match lengths.iter().position(|l| *l > MAX_BUFFERED_M) {
+        None => Ok(()),
+        Some(i) => Err(Error::Refused(format!(
+            "the edges of feature {i} are about {:.0} km long in all, over the limit of {:.0} km \
+             for one feature; check its coordinates, or split it into features",
+            lengths[i] / 1e3,
+            MAX_BUFFERED_M / 1e3
+        ))),
+    }
+}
+
+/// Refuses layers whose edges are too long in all to search by distance.
+pub(crate) fn check_searched(layer: &Layer) -> Result<()> {
+    let length: f64 = par::map(&layer.features, |_, f| {
+        f.geometry.as_ref().map_or(0.0, rough_length)
+    })
+    .iter()
+    .sum();
+    if length > MAX_SEARCHED_M {
+        return Err(Error::Refused(format!(
+            "the edges of `{}` are about {:.0} km long in all, over the limit of {:.0} km for \
+             distances in degrees; check its coordinates, filter it or split the work",
+            layer.id,
+            length / 1e3,
+            MAX_SEARCHED_M / 1e3
+        )));
+    }
+    Ok(())
+}
+
 /// A geometry in 3D.
 struct Shape {
     pieces: Vec<Piece>,
@@ -408,6 +480,8 @@ fn gap(a: &AABB<V3>, b: &AABB<V3>) -> f64 {
 /// Searches a layer in degrees by distances in metres; the counterpart of [`Index`].
 pub(crate) struct GeodesicIndex<'a> {
     planar: Index<'a>,
+    /// Least and greatest longitude of the layer.
+    span: Option<(f64, f64)>,
     areas: Vec<Option<PreparedArea>>,
     shapes: Vec<Option<Shape>>,
     tree: RTree<Box3>,
@@ -423,6 +497,8 @@ impl<'a> GeodesicIndex<'a> {
             .collect();
         GeodesicIndex {
             planar: Index::new(features),
+            span: geom::bbox(features.iter().filter_map(|f| f.geometry.as_ref()))
+                .map(|b| (b[0], b[2])),
             areas: par::map(features, |_, f| {
                 f.geometry.as_ref().and_then(PreparedArea::new)
             }),
@@ -435,23 +511,38 @@ impl<'a> GeodesicIndex<'a> {
         self.planar.is_empty()
     }
 
-    /// The features that intersect `g`, in layer order.
+    /// The features that intersect `g`, in layer order. Longitudes a whole turn apart are the
+    /// same place: -170 is inside 185..195, and -180 touches what ends at 180.
     fn touching(&self, g: &Geometry<f64>) -> Vec<usize> {
-        let Some(env) = envelope(g) else {
+        let (Some(b), Some((lo, hi))) = (geom::bbox([g]), self.span) else {
             return vec![];
         };
-        let mut out: Vec<usize> = self
-            .planar
-            .candidates(&env)
+        // Data is within a turn or two; far more would be nonsense, not worth a long loop.
+        let first = ((lo - b[2]) / 360.0).ceil().max(-4.0) as i32;
+        let last = ((hi - b[0]) / 360.0).floor().min(4.0) as i32;
+        let mut out: Vec<usize> = vec![];
+        for turn in first..=last {
+            if turn == 0 {
+                out.extend(self.touching_as_is(g));
+            } else {
+                let x = 360.0 * f64::from(turn);
+                out.extend(self.touching_as_is(&g.map_coords(|c| Coord { x: c.x + x, y: c.y })));
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    fn touching_as_is<'g>(&'g self, g: &'g Geometry<f64>) -> impl Iterator<Item = usize> + 'g {
+        let candidates = envelope(g).map_or(vec![], |env| self.planar.candidates(&env));
+        candidates
             .into_iter()
-            .filter(|e| match (g, &self.areas[e.idx]) {
+            .filter(move |e| match (g, &self.areas[e.idx]) {
                 (Geometry::Point(p), Some(area)) => area.locate(p.0) != Pos::Outside,
                 _ => g.intersects(e.geom),
             })
             .map(|e| e.idx)
-            .collect();
-        out.sort_unstable();
-        out
     }
 
     /// The `k` nearest features within `max` metres and their distances, nearest first; ties by
@@ -515,8 +606,9 @@ impl<'a> GeodesicIndex<'a> {
     }
 }
 
-/// Largest radius of a piece that is buffered in one local projection. The error of a distance
-/// grows with radius² / Earth radius²; at 100 km it is under 0.01 %.
+/// Largest radius of a piece that is buffered in one local projection. Distances
+/// from its centre are true; from its edge they are off by at most 0.02 % for a buffer of up to
+/// 300 km and 0.12 % for one of thousands.
 const LOCAL_RADIUS_M: f64 = 100_000.0;
 
 /// Longest buffer distance: beyond it a buffer is no longer a simple area around the feature.
@@ -548,7 +640,7 @@ impl Local {
             return Coord { x: 0.0, y: 0.0 };
         }
         let (s, cos) = Geodesic
-            .bearing(Point(self.0), Point(c))
+            .bearing(on_globe(self.0), on_globe(c))
             .to_radians()
             .sin_cos();
         Coord {
@@ -563,7 +655,7 @@ impl Local {
             return self.0;
         }
         Geodesic
-            .destination(Point(self.0), p.x.atan2(p.y).to_degrees(), d)
+            .destination(on_globe(self.0), p.x.atan2(p.y).to_degrees(), d)
             .0
     }
 
@@ -689,7 +781,12 @@ impl Local {
                 let rings = holes
                     .into_iter()
                     .flat_map(|h| h.0)
-                    .map(|p| p.into_inner().0)
+                    .map(|p| {
+                        let mut ring = p.into_inner().0;
+                        // Clockwise again.
+                        ring.0.reverse();
+                        ring
+                    })
                     .collect();
                 MultiPolygon(vec![Polygon::new(exterior, rings)])
             } else {
@@ -754,19 +851,29 @@ pub(crate) fn buffer(g: &Geometry<f64>, d: f64, angle: f64) -> MultiPolygon<f64>
         return MultiPolygon(vec![]);
     }
     let (local, radius) = Local::around(&coords);
-    if radius <= LOCAL_RADIUS_M && !spans_half_the_world(g) {
+    let polygons = polygons_of(g);
+    // Shrinking must tell the seams of a feature from its outline, which the plane does not.
+    let seams = d < 0.0 && polygons.iter().any(may_have_seams);
+    if radius <= LOCAL_RADIUS_M && !spans_half_the_world(g) && !seams {
         let plane = to_plane(g, local, tol).buffer_with_style(style(d));
         return one(local.area_to_degrees(plane, tol));
     }
     // Too large for one projection: a strip along the lines and rings, run by run.
-    let polygons = polygons_of(g);
+    let inside = |p: &Polygon<f64>| p.exterior().0.iter().all(|c| c.x.abs() <= 180.0);
+    let all_inside = polygons.iter().all(inside);
+    let mut areas: Vec<MultiPolygon<f64>> = polygons.iter().cloned().map(between_180).collect();
     let mut lines: Vec<LineString<f64>> = vec![];
     let mut points = vec![];
     if d > 0.0 {
         parts(g, &mut |l| lines.push(l.clone()), &mut |c| points.push(c));
     } else {
-        let areas = Geometry::MultiPolygon(MultiPolygon(polygons.clone()));
-        parts(&areas, &mut |l| lines.push(l.clone()), &mut |_| {});
+        let whole = if all_inside {
+            MultiPolygon(polygons)
+        } else {
+            areas = vec![snapped(union_all(&areas))];
+            areas[0].clone()
+        };
+        lines = outline(&whole);
     }
     let mut runs: Vec<Vec<Coord<f64>>> = points.into_iter().map(|c| vec![c]).collect();
     for l in &lines {
@@ -798,8 +905,7 @@ pub(crate) fn buffer(g: &Geometry<f64>, d: f64, angle: f64) -> MultiPolygon<f64>
         let (local, _) = Local::around(points);
         let strip = match &points[..] {
             [c] => Geometry::Point(Point(local.to_plane(*c))),
-            // Without detail far finer than the distance: each vertex gets an arc, and the overlay
-            // is slow when many of them nearly coincide.
+            // Simplified as in `to_plane`.
             l => Geometry::LineString(local.line_to_plane(l, tol).simplify(tol / 2.0)),
         };
         local.area_to_degrees(strip.buffer_with_style(style(d.abs())), tol)
@@ -807,12 +913,101 @@ pub(crate) fn buffer(g: &Geometry<f64>, d: f64, angle: f64) -> MultiPolygon<f64>
     .into_iter()
     .flatten()
     .collect();
-    let areas: Vec<MultiPolygon<f64>> = polygons.into_iter().map(between_180).collect();
     if d < 0.0 {
         return snapped(union_all(&areas).difference(&union_all(&strips)));
     }
     strips.extend(areas);
     snapped(union_all(&strips))
+}
+
+/// How close to ±180 and ±90 an edge runs along them, and the longest piece of a seam that is
+/// left over by rounding, in degrees.
+const SEAM_DEG: f64 = 2e-6;
+
+fn at_seam(a: Coord<f64>, b: Coord<f64>) -> bool {
+    a.x.abs() > 180.0 - SEAM_DEG && (a.x - b.x).abs() < SEAM_DEG
+}
+
+fn at_pole(a: Coord<f64>, b: Coord<f64>) -> bool {
+    a.y.abs() > 90.0 - SEAM_DEG && (a.y - b.y).abs() < SEAM_DEG
+}
+
+fn may_have_seams(p: &Polygon<f64>) -> bool {
+    p.exterior()
+        .0
+        .windows(2)
+        .any(|w| w[0].x.abs() > 180.0 || at_seam(w[0], w[1]) || at_pole(w[0], w[1]))
+}
+
+/// The outline of areas between ±180 without the edges that are only there because the map ends:
+/// along a pole, which is one point, and along the antimeridian where the area goes on on the
+/// other side.
+fn outline(areas: &MultiPolygon<f64>) -> Vec<LineString<f64>> {
+    let mut lines = vec![];
+    // Stretches of latitude along +180 and along -180.
+    let mut seams: [Vec<(f64, f64)>; 2] = [vec![], vec![]];
+    let mut ring = |l: &LineString<f64>| {
+        let mut run: Vec<Coord<f64>> = vec![];
+        for w in l.0.windows(2) {
+            let seam = at_seam(w[0], w[1]);
+            if seam {
+                let side = usize::from(w[0].x < 0.0);
+                seams[side].push((w[0].y.min(w[1].y), w[0].y.max(w[1].y)));
+            }
+            if seam || at_pole(w[0], w[1]) {
+                if run.len() > 1 {
+                    lines.push(LineString(std::mem::take(&mut run)));
+                }
+                run.clear();
+            } else {
+                if run.is_empty() {
+                    run.push(w[0]);
+                }
+                run.push(w[1]);
+            }
+        }
+        if run.len() > 1 {
+            lines.push(LineString(run));
+        }
+    };
+    for p in &areas.0 {
+        ring(p.exterior());
+        p.interiors().iter().for_each(&mut ring);
+    }
+    // Where only one side reaches the antimeridian, it is a real edge.
+    let [east, west] = seams;
+    for (these, those, x) in [(&east, &west, 180.0), (&west, &east, -180.0)] {
+        for (lo, hi) in without(these, those) {
+            lines.push(vec![(x, lo), (x, hi)].into());
+        }
+    }
+    lines
+}
+
+/// The parts of the intervals `a` that no interval of `b` covers.
+fn without(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut b = b.to_vec();
+    b.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut out = vec![];
+    for &(lo, hi) in a {
+        let mut from = lo;
+        for &(b_lo, b_hi) in &b {
+            if b_hi <= from {
+                continue;
+            }
+            if b_lo >= hi {
+                break;
+            }
+            if b_lo - from > SEAM_DEG {
+                out.push((from, b_lo));
+            }
+            from = b_hi;
+        }
+        if hi - from > SEAM_DEG {
+            out.push((from, hi));
+        }
+    }
+    out
 }
 
 /// Pushes the points that cut an edge into parts of at most half a [`LOCAL_RADIUS_M`].
@@ -845,9 +1040,14 @@ fn polygons_of(g: &Geometry<f64>) -> Vec<Polygon<f64>> {
 
 fn to_plane(g: &Geometry<f64>, local: Local, tol: f64) -> Geometry<f64> {
     use agis_core::geo_types::{GeometryCollection, MultiLineString, MultiPoint};
-    let line = |l: &LineString<f64>| local.line_to_plane(&l.0, tol);
+    // Without detail far finer than the distance: each vertex gets an arc, and the overlay is
+    // slow when many of them nearly coincide.
+    let line = |l: &LineString<f64>| local.line_to_plane(&l.0, tol).simplify(tol / 2.0);
     let polygon = |p: &Polygon<f64>| {
-        Polygon::new(line(p.exterior()), p.interiors().iter().map(line).collect())
+        let ring = |l: &LineString<f64>| local.line_to_plane(&l.0, tol);
+        // As a polygon, which never loses a ring.
+        Polygon::new(ring(p.exterior()), p.interiors().iter().map(ring).collect())
+            .simplify(tol / 2.0)
     };
     match g {
         Geometry::Point(p) => Geometry::Point(Point(local.to_plane(p.0))),
@@ -1125,6 +1325,176 @@ mod tests {
                 assert!((a - b).abs() < 1e-6 * a, "{side} {d}: {a} {b}");
             }
         }
+    }
+
+    /// Review of #58: what is split at the antimeridian or closed along a pole goes on there.
+    #[test]
+    fn a_negative_buffer_does_not_shrink_from_the_seams() {
+        let rect = |x0, y0, x1, y1| Rect::new((x0, y0), (x1, y1)).to_polygon();
+        let inside = |m: &MultiPolygon<f64>, x: f64, y: f64| m.intersects(&Point::new(x, y));
+        for (parts, d, y, x) in [
+            // Small and large, and written with longitudes 0..360.
+            (
+                [
+                    rect(179.5, -17.0, 180.0, -16.5),
+                    rect(-180.0, -17.0, -179.5, -16.5),
+                ],
+                -5_000.0,
+                -16.75,
+                179.999,
+            ),
+            (
+                [
+                    rect(170.0, 60.0, 180.0, 70.0),
+                    rect(-180.0, 60.0, -170.0, 70.0),
+                ],
+                -20_000.0,
+                65.0,
+                179.999,
+            ),
+            (
+                [rect(0.0, 50.0, 0.5, 50.5), rect(359.5, 50.0, 360.0, 50.5)],
+                -5_000.0,
+                50.25,
+                0.001,
+            ),
+        ] {
+            let edge = parts[0]
+                .exterior()
+                .0
+                .iter()
+                .map(|c| c.y)
+                .fold(90.0, f64::min);
+            let m = buffer(&Geometry::MultiPolygon(MultiPolygon(parts.into())), d, STEP);
+            assert!(m.is_valid());
+            assert!(inside(&m, x, y) && inside(&m, -x, y), "{x} {y}");
+            assert!(!inside(&m, x, edge + 0.01) && !inside(&m, -x, edge + 0.01));
+        }
+        // Only one side reaches the antimeridian along part of it: that part is an edge.
+        let m = buffer(
+            &Geometry::MultiPolygon(MultiPolygon(vec![
+                rect(170.0, 0.0, 180.0, 10.0),
+                rect(-180.0, 0.0, -170.0, 5.0),
+            ])),
+            -20_000.0,
+            STEP,
+        );
+        assert!(inside(&m, 180.0, 2.5) && inside(&m, -180.0, 2.5));
+        assert!(!inside(&m, 179.9, 7.5) && inside(&m, 179.7, 7.5));
+        // Round the pole, and a wedge that only ends there.
+        let ring = vec![
+            (-180.0, -80.0),
+            (0.0, -78.0),
+            (180.0, -80.0),
+            (180.0, -90.0),
+            (-180.0, -90.0),
+            (-180.0, -80.0),
+        ];
+        let m = buffer(&Polygon::new(ring.into(), vec![]).into(), -100_000.0, STEP);
+        assert!(m.is_valid());
+        for (x, y) in [(180.0, -82.0), (-180.0, -85.0), (0.0, -90.0), (77.0, -89.9)] {
+            assert!(inside(&m, x, y), "{x} {y}");
+        }
+        assert!(!inside(&m, 180.0, -80.5));
+        let m = buffer(&rect(0.0, 80.0, 90.0, 90.0).into(), -50_000.0, STEP);
+        assert!(inside(&m, 45.0, 85.0) && !inside(&m, 45.0, 89.9) && !inside(&m, 1.0, 85.0));
+    }
+
+    #[test]
+    fn holes_are_clockwise_so_that_overlapping_buffers_add_up() {
+        use geo::Area;
+        use geo::winding_order::{Winding, WindingOrder};
+        let ring = |x: f64| {
+            let hole = Rect::new((x + 0.1, 50.1), (x + 0.4, 50.2)).to_polygon();
+            let outer = Rect::new((x, 50.0), (x + 0.5, 50.3)).to_polygon();
+            Geometry::Polygon(Polygon::new(
+                outer.exterior().clone(),
+                vec![hole.exterior().clone()],
+            ))
+        };
+        let (a, b) = (
+            buffer(&ring(20.0), 1000.0, STEP),
+            buffer(&ring(20.45), 1000.0, STEP),
+        );
+        for p in a.0.iter().chain(&b.0) {
+            assert_eq!(
+                p.exterior().winding_order(),
+                Some(WindingOrder::CounterClockwise)
+            );
+            assert_eq!(
+                p.interiors()[0].winding_order(),
+                Some(WindingOrder::Clockwise)
+            );
+        }
+        let overlap = a.intersection(&b).unsigned_area();
+        let sum = a.unsigned_area() + b.unsigned_area() - overlap;
+        let union = union_all(&[a, b]).unsigned_area();
+        assert!((union / sum - 1.0).abs() < 1e-6, "{union} {sum}");
+    }
+
+    /// Review of #58: files are accepted with latitudes up to 1e-6 past the poles.
+    #[test]
+    fn a_latitude_a_hair_past_the_pole_is_the_pole() {
+        for y in [90.000_000_000_000_03, 90.000_000_9] {
+            for g in [
+                Geometry::Point(Point::new(0.0, y)),
+                line(&[(0.0, 89.9), (0.0, y)]),
+                line(&[(0.0, 70.0), (0.0, y)]),
+                Rect::new((0.0, 89.9), (10.0, y)).to_polygon().into(),
+                Rect::new((-180.0, 60.0), (180.0, y)).to_polygon().into(),
+            ] {
+                let m = buffer(&g, 1000.0, STEP);
+                assert!(m.is_valid());
+                assert!(m.intersects(&Point::new(120.0, 89.995)), "{y} {g:?}");
+                let layer = [feature(g)];
+                let index = GeodesicIndex::new(&layer);
+                let d = index.nearest(&Geometry::Point(Point::new(90.0, 89.0)), 1, None)[0].1;
+                assert!(d < 111_700.0, "{d}");
+            }
+        }
+    }
+
+    #[test]
+    fn longitudes_a_turn_apart_are_one_place() {
+        let p = |x, y| Geometry::Point(Point::new(x, y));
+        let layer = [
+            feature(Rect::new((185.0, -5.0), (195.0, 5.0)).to_polygon().into()),
+            feature(Rect::new((170.0, -5.0), (180.0, 5.0)).to_polygon().into()),
+        ];
+        let index = GeodesicIndex::new(&layer);
+        assert_eq!(index.nearest(&p(-170.0, 0.0), 1, None), [(0, 0.0)]);
+        assert_eq!(index.within(&p(-170.0, 0.0), 10.0), [0]);
+        assert_eq!(index.within(&p(-180.0, 0.0), 0.0), [1]);
+        let index = [feature(p(-170.0, 0.0))];
+        let index = GeodesicIndex::new(&index);
+        assert_eq!(
+            index.nearest(layer[0].geometry.as_ref().unwrap(), 1, None),
+            [(0, 0.0)]
+        );
+    }
+
+    /// Review of #58: a small file of edges round the world took all memory.
+    #[test]
+    fn edges_that_circle_the_earth_are_refused() {
+        let zigzag = |n: usize| {
+            let at = |i: usize| {
+                (
+                    if i.is_multiple_of(2) { -89.5 } else { 89.5 },
+                    i as f64 * 0.01,
+                )
+            };
+            feature(line(&(0..=n).map(at).collect::<Vec<_>>()))
+        };
+        assert!(check_buffered(&[zigzag(50)]).is_ok());
+        let e = check_buffered(&[zigzag(1), zigzag(2_000)]).unwrap_err();
+        assert!(e.to_string().contains("feature 1 are about"), "{e}");
+        let layer = |n| Layer {
+            id: "routes".into(),
+            crs: None,
+            features: vec![zigzag(n)],
+        };
+        assert!(check_searched(&layer(1_000)).is_ok());
+        assert!(check_searched(&layer(8_000)).is_err());
     }
 
     #[test]

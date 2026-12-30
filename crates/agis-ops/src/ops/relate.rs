@@ -4,7 +4,9 @@ use super::Ctx;
 use crate::geodesic::GeodesicIndex;
 use crate::index::{Index, Pos, PreparedArea, envelope, expand};
 use crate::par;
-use crate::util::{FieldMerge, align, check_number, crs_of, invalid, layer_like, on_ellipsoid};
+use crate::util::{
+    FieldMerge, align, between_on_ellipsoid, check_number, crs_of, invalid, layer_like,
+};
 use agis_core::geo_types::Geometry;
 use agis_core::{Feature, Layer, Result};
 use geo::{Distance, Euclidean, Intersects, Within};
@@ -116,7 +118,7 @@ pub(crate) fn spatial_join(p: JoinParams, ctx: &mut Ctx) -> Result<Layer> {
     let mut geodesic = false;
     let d = match (p.predicate, p.distance) {
         (Predicate::WithinDistance, Some(d)) => {
-            geodesic = on_ellipsoid(a, "distance", ctx)?;
+            geodesic = between_on_ellipsoid(a, &b, "distance", ctx)?;
             check_number("distance", d, 0.0, 1e8)?
         }
         (Predicate::WithinDistance, None) => {
@@ -294,7 +296,7 @@ fn warn_replaced(layer: &Layer, names: &[&str], ctx: &mut Ctx) {
 pub(crate) fn nearest(p: NearestParams, ctx: &mut Ctx) -> Result<Layer> {
     let a = ctx.layer(&p.input)?;
     let b = align(a, ctx.layer(&p.target)?, ctx)?;
-    let geodesic = on_ellipsoid(a, "max_distance", ctx)?;
+    let geodesic = between_on_ellipsoid(a, &b, "max_distance", ctx)?;
     if !(1..=MAX_K).contains(&p.k) {
         return Err(invalid(format!(
             "`k` must be from 1 to {MAX_K}, got {}",
@@ -385,7 +387,7 @@ pub(crate) struct DistanceParams {
 pub(crate) fn distance(p: DistanceParams, ctx: &mut Ctx) -> Result<Layer> {
     let a = ctx.layer(&p.input)?;
     let b = align(a, ctx.layer(&p.target)?, ctx)?;
-    let geodesic = on_ellipsoid(a, "distance", ctx)?;
+    let geodesic = between_on_ellipsoid(a, &b, "distance", ctx)?;
     let units = if geodesic {
         "metre".into()
     } else {

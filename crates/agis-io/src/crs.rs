@@ -97,6 +97,12 @@ pub fn is_geographic(crs: Crs) -> Result<bool> {
     Ok(is_geographic_proj4(definition(crs)?.proj4))
 }
 
+/// True for longitude/latitude systems whose definition counts in grads (400 to a circle), such
+/// as EPSG:4807. The proj4 definitions A-GIS computes with do not say so.
+pub fn is_in_grads(crs: Crs) -> Result<bool> {
+    Ok(is_geographic(crs)? && wkt(crs)?.contains("UNIT[\"grad\""))
+}
+
 /// True for Mercator projections such as Web Mercator (3857) and World Mercator (3395).
 /// Their metres are only metres at the equator: lengths are 1/cos(latitude) times too long and
 /// areas 1/cos²(latitude) times too large (×1.83 and ×3.36 at Riga), so nothing is measured in
@@ -1211,6 +1217,11 @@ mod tests {
     fn recognises_prj_files() {
         let esri = r#"PROJCS["LKS_1992_Latvia_TM",GEOGCS["GCS_LKS_1992",DATUM["D_Latvia_1992",SPHEROID["GRS_1980",6378137.0,298.257222101]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",500000.0],PARAMETER["False_Northing",-6000000.0],PARAMETER["Central_Meridian",24.0],PARAMETER["Scale_Factor",0.9996],PARAMETER["Latitude_Of_Origin",0.0],UNIT["Meter",1.0]]"#;
         assert_eq!(from_prj(esri), Some(Crs::LKS92));
+        // The systems in grads of the EPSG set.
+        let grads: Vec<u32> = (4001..=4999)
+            .filter(|c| is_in_grads(Crs::epsg(*c)).unwrap_or(false))
+            .collect();
+        assert_eq!(grads, [4807, 4810, 4811, 4816, 4819, 4821, 4901, 4902]);
         assert_eq!(from_prj(wkt(Crs::LKS92).unwrap()), Some(Crs::LKS92));
         assert_eq!(
             from_prj(wkt(Crs::epsg(2180)).unwrap()),

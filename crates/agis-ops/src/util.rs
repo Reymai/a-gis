@@ -45,6 +45,7 @@ pub(crate) fn on_ellipsoid(layer: &Layer, param: &str, ctx: &mut crate::ops::Ctx
         require_projected(layer, param)?;
         return Ok(false);
     }
+    check_degrees(layer)?;
     ctx.info.insert(
         "measure".into(),
         serde_json::json!({
@@ -52,6 +53,47 @@ pub(crate) fn on_ellipsoid(layer: &Layer, param: &str, ctx: &mut crate::ops::Ctx
             "accuracy": MEASURE_ACCURACY,
         }),
     );
+    warn_long_edges(layer, ctx);
+    Ok(true)
+}
+
+/// Refuses what cannot be measured as degrees. `open` only warns when some features are out of
+/// range; one edge to a longitude of 241052 would be cut into millions of pieces.
+fn check_degrees(layer: &Layer) -> Result<()> {
+    if let Some(crs) = layer
+        .crs
+        .filter(|c| agis_io::crs::is_in_grads(*c).unwrap_or(false))
+    {
+        return Err(invalid(format!(
+            "the coordinates of {crs} are in grads, not degrees; A-GIS cannot measure distances \
+             in it yet"
+        )));
+    }
+    let slack = 1e-5;
+    for (i, f) in layer.features.iter().enumerate() {
+        let mut bad = None;
+        if let Some(g) = &f.geometry {
+            agis_core::geom::for_each_coord(g, &mut |c| {
+                // Written so that NaN is out of range as well.
+                if !(c.x.abs() <= 360.0 + slack && c.y.abs() <= 90.0 + slack) {
+                    bad.get_or_insert(c);
+                }
+            });
+        }
+        if let Some(c) = bad {
+            return Err(invalid(format!(
+                "feature {i} of `{}` (counting from 0) has a vertex at {}, {}, which is not a \
+                 longitude and latitude in degrees; fix the data or leave the feature out with \
+                 `filter`",
+                layer.id, c.x, c.y
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Warns about edges that run over 180° of longitude.
+fn warn_long_edges(layer: &Layer, ctx: &mut crate::ops::Ctx) {
     let bad = layer
         .features
         .iter()
@@ -66,7 +108,26 @@ pub(crate) fn on_ellipsoid(layer: &Layer, param: &str, ctx: &mut crate::ops::Ctx
             layer.id
         ));
     }
-    Ok(true)
+}
+
+/// [`on_ellipsoid`] for an operation that measures between `layer` and `other`, which is in the
+/// same CRS.
+pub(crate) fn between_on_ellipsoid(
+    layer: &Layer,
+    other: &Layer,
+    param: &str,
+    ctx: &mut crate::ops::Ctx,
+) -> Result<bool> {
+    let geodesic = on_ellipsoid(layer, param, ctx)?;
+    if geodesic {
+        check_degrees(other)?;
+        if other.id != layer.id {
+            warn_long_edges(other, ctx);
+        }
+        crate::geodesic::check_searched(layer)?;
+        crate::geodesic::check_searched(other)?;
+    }
+    Ok(geodesic)
 }
 
 /// Mercator metres are stretched by 1/cos(latitude) (×1.8 at Riga), and degrees without a known

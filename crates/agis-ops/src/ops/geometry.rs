@@ -92,6 +92,9 @@ pub(crate) fn buffer(p: BufferParams, ctx: &mut Ctx) -> Result<Layer> {
             crate::geodesic::MAX_BUFFER_M
         )));
     }
+    if geodesic {
+        crate::geodesic::check_buffered(&layer.features)?;
+    }
     let angle = std::f64::consts::FRAC_PI_2 / f64::from(p.segments);
     // Built per feature: the style holds an `Rc` and cannot be shared between threads.
     let style = || {

@@ -1524,3 +1524,54 @@ fn an_edge_round_the_world_is_a_warning_when_measuring() {
         "{answer}"
     );
 }
+
+/// Review of #58: coordinates that are no degrees are refused before anything is measured, in
+/// either layer; and edges round the world are reported for either layer.
+#[test]
+fn measuring_in_degrees_checks_both_layers() {
+    let line = |a: (f64, f64), b: (f64, f64)| Geometry::LineString(vec![a, b].into());
+    let mut s = Session::new();
+    let mut add = |id: &str, crs: u32, g: Geometry<f64>| {
+        s.insert(Layer {
+            id: id.into(),
+            crs: Some(Crs::epsg(crs)),
+            features: vec![Feature {
+                geometry: Some(g),
+                properties: Map::new(),
+            }],
+        });
+    };
+    add("point", 4326, Geometry::Point(Point::new(0.0, 10.0)));
+    add("lost", 4326, line((24.1, 56.9), (241_052.0, 56.9)));
+    add("nan", 4326, line((24.1, 56.9), (f64::NAN, 56.9)));
+    add("round", 4326, line((179.0, 10.0), (-179.0, 12.0)));
+    add("grads", 4807, Geometry::Point(Point::new(1.0, 50.0)));
+    for (step, expected) in [
+        (
+            json!({"op": "buffer", "input": "lost", "distance": 10}),
+            "241052",
+        ),
+        (
+            json!({"op": "distance", "input": "point", "target": "lost"}),
+            "feature 0 of `lost`",
+        ),
+        (
+            json!({"op": "nearest", "input": "nan", "target": "point"}),
+            "NaN",
+        ),
+        (
+            json!({"op": "buffer", "input": "grads", "distance": 10}),
+            "grads",
+        ),
+    ] {
+        let e = err(&mut s, json!({"steps": [step]}));
+        assert!(e.contains(expected), "{e}");
+    }
+    let a = run(
+        &mut s,
+        json!({"steps": [{"op": "distance", "input": "point", "target": "round"}]}),
+    )
+    .unwrap();
+    let w = a["layers"][0]["warnings"].to_string();
+    assert!(w.contains("feature(s) of `round` have an edge"), "{w}");
+}
