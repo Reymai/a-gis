@@ -52,6 +52,9 @@ proptest = "1.12"
 tempfile = "3.27"
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "io-std"] }
 insta = { version = "1", features = ["json"] }
+# Allocator of the static musl build only: musl's own is about 6x slower in the threaded
+# spatial join (docs/stack.md). C code, so that target needs `musl-gcc`.
+mimalloc = "3.7"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

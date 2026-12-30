@@ -14,6 +14,11 @@ use agis_ops::{Layers, Limits};
 use serde_json::{Map, Value, json};
 use std::time::Instant;
 
+/// musl's allocator is slow when several threads allocate; see docs/stack.md.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const COLS: usize = 40;
 const ROWS: usize = 25;
 const CELL: f64 = 1000.0;

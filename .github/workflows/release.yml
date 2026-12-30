@@ -1,0 +1,156 @@
+name: Release
+
+# A tag `v1.2.3` builds every platform and leaves a DRAFT release: a person reads it and
+# presses Publish. Pull requests that touch the build run the same jobs without the release.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - Cargo.toml
+      - Cargo.lock
+      - crates/*/Cargo.toml
+      - rust-toolchain.toml
+      - tools/archive_readme.md
+      - tools/package_release.sh
+      - tools/smoke_test.sh
+      - tools/third_party_licenses.py
+  schedule:
+    - cron: "0 7 * * 1" # weekly: source growth can push another platform over the size limit
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  MAX_BINARY_BYTES: 10485760 # 10 MB, from the spec
+
+# Actions are pinned by commit SHA; the comment names the version. No build cache here: what
+# ships is compiled from the tagged source only.
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          # Cross-built: in December 2026 jobs on arm64 Mac runners often never start, and a release
+          # must not wait for one. The macos-arm64 job below runs this binary when it can.
+          - { target: aarch64-apple-darwin, os: macos-15-intel, cross: true }
+          - { target: x86_64-apple-darwin, os: macos-15-intel }
+          # Static C runtime, so that no Visual C++ redistributable is needed.
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, rustflags: "-C target-feature=+crt-static" }
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      RUSTFLAGS: -D warnings ${{ matrix.rustflags }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - name: The tag matches the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          test "$GITHUB_REF_NAME" = "v$version" || { echo "tag $GITHUB_REF_NAME, Cargo.toml $version"; exit 1; }
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: "1.97", targets: "${{ matrix.target }}" }
+      - name: Install musl-gcc
+        if: endsWith(matrix.target, '-musl')
+        run: sudo apt-get update -qq && sudo apt-get install -y musl-tools
+      - run: cargo build --locked --release -p agis-cli --target "$TARGET"
+      - name: Tests
+        if: ${{ !matrix.cross }}
+        run: cargo test --locked --workspace --target "$TARGET"
+      - name: Check binary size
+        run: |
+          bin="target/$TARGET/release/agis"
+          [ -f "$bin" ] || bin="$bin.exe"
+          size=$(wc -c < "$bin" | tr -d ' ')
+          echo "$TARGET: $size bytes (limit $MAX_BINARY_BYTES)" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$size" -le "$MAX_BINARY_BYTES"
+      - name: Smoke test
+        if: ${{ !matrix.cross }}
+        run: tools/smoke_test.sh "target/$TARGET/release/agis"
+      - name: Runs on clean Alpine and Debian
+        if: endsWith(matrix.target, '-musl')
+        run: |
+          for image in alpine:3 debian:stable-slim; do
+            docker run --rm -v "$PWD:/src:ro" "$image" "/src/target/$TARGET/release/agis" \
+              open /src/testdata/riga/apkaimes_lks92.zip > /dev/null
+            echo "ok: $image"
+          done
+      - name: Needs no Visual C++ redistributable
+        if: endsWith(matrix.target, '-msvc')
+        run: |
+          # The runner has the redistributable, so starting proves nothing: look at the imports.
+          if grep -aoiE '(vcruntime|msvcp|api-ms-win-crt)[a-z0-9_-]*\.dll' "target/$TARGET/release/agis.exe"; then
+            echo "the C runtime is not static"; exit 1
+          fi
+      - name: The ad-hoc signature is valid
+        if: matrix.target == 'aarch64-apple-darwin'
+        # arm64 macOS refuses unsigned binaries; the linker signs them. Intel ones need none.
+        run: codesign --verify --strict --verbose "target/$TARGET/release/agis"
+      - name: Package
+        run: tools/package_release.sh "$TARGET"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agis-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  # Not needed by `release`: if no runner comes, run tools/smoke_test.sh on a Mac before publishing.
+  macos-arm64:
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: agis-aarch64-apple-darwin, path: dist }
+      - run: |
+          tar -xzf dist/*.tar.gz -C dist
+          tools/smoke_test.sh dist/*/agis
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the draft release
+      id-token: write # sign the provenance attestation
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: The tagged commit is on main
+        run: |
+          status=$(gh api "repos/$GH_REPO/compare/main...$GITHUB_SHA" --jq .status)
+          case "$status" in identical|behind) ;; *) echo "$GITHUB_SHA is not on main ($status)"; exit 1 ;; esac
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { path: dist, merge-multiple: true }
+      - name: Checksums
+        run: cd dist && sha256sum agis-* | tee SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: { subject-path: "dist/agis-*" }
+      - name: Draft release
+        run: |
+          # v0.1.0-rc1 and the like must not become the "Latest" release when published.
+          flags=()
+          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --generate-notes \
+            --title "A-GIS $GITHUB_REF_NAME" "${flags[@]}"

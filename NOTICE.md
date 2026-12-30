@@ -6,7 +6,9 @@ packages, the plugin).
 
 Every Rust crate linked into the default build is under a permissive licence (MIT, Apache-2.0,
 BSD, Zlib, Unicode, CC0); `cargo deny check licenses` lists them, and `docs/stack.md` names the
-main ones.
+main ones. Release archives carry their licence texts in `THIRD-PARTY-LICENSES.txt`, made by
+`tools/third_party_licenses.py`, and those of the Rust standard library in
+`RUST-STD-COPYRIGHT.html`.
 
 ## rmcp (MCP server SDK)
 
@@ -30,3 +32,9 @@ font file.
 
 The `viridis` palette samples the viridis colour map by Stéfan van der Walt and Nathaniel Smith
 (matplotlib), released under CC0.
+
+## mimalloc and musl (static Linux build only)
+
+The Linux binaries link the `mimalloc` allocator, https://github.com/microsoft/mimalloc (MIT,
+Copyright (c) Microsoft Corporation, Daan Leijen), and the musl C library, https://musl.libc.org
+(MIT, Copyright © 2005-2020 Rich Felker, et al.; full text in `licenses/MIT-musl.txt`).
