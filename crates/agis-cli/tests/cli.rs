@@ -44,7 +44,7 @@ fn ops_lists_operations() {
         .iter()
         .map(|o| o["op"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 21);
+    assert_eq!(names.len(), 22);
     assert!(names.contains(&"spatial_join"));
     // Small enough for an agent's context (about 2 000 tokens).
     let text = serde_json::to_string(&ops).unwrap();
@@ -70,11 +70,10 @@ fn open_prints_layer_summary() {
 }
 
 #[test]
-fn inspect_prints_samples_and_stats() {
+fn inspect_prints_stats_and_rows() {
     let i = json(&["inspect", &path("riga/supermarkets_osm.csv")]);
     assert_eq!(i["features"], 163);
-    assert_eq!(i["samples"].as_array().unwrap().len(), 5);
-    let brand = i["field_stats"]
+    let brand = i["fields"]
         .as_array()
         .unwrap()
         .iter()
@@ -83,6 +82,19 @@ fn inspect_prints_samples_and_stats() {
     assert!(!brand["top"].as_array().unwrap().is_empty());
     // The CRS of a WKT column is assumed, and the answer says so.
     assert!(i["warnings"][0].as_str().unwrap().contains("EPSG:4326"));
+
+    let r = json(&[
+        "inspect",
+        &path("riga/supermarkets_osm.csv"),
+        "--fields",
+        "id,brand",
+        "--rows",
+        "2",
+    ]);
+    assert_eq!(
+        r["rows"],
+        serde_json::json!([{"id": 1, "brand": "Maxima"}, {"id": 2, "brand": "Rimi"}])
+    );
 }
 
 #[test]

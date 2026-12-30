@@ -1,0 +1,49 @@
+---
+source: crates/agis-mcp/tests/tools.rs
+expression: largest
+---
+{
+  "layers": [
+    {
+      "id": "largest",
+      "features": 3,
+      "geometry_types": {
+        "None": 3
+      },
+      "crs": null,
+      "bbox": null,
+      "fields": [
+        {
+          "name": "apkaime",
+          "type": "string"
+        },
+        {
+          "name": "population",
+          "type": "integer"
+        }
+      ],
+      "rows": [
+        {
+          "apkaime": "Purvciems",
+          "population": 51452
+        },
+        {
+          "apkaime": "Ķengarags",
+          "population": 42629
+        },
+        {
+          "apkaime": "Imanta",
+          "population": 41801
+        }
+      ],
+      "step": 1,
+      "op": "sort"
+    }
+  ],
+  "session": [
+    "apkaimes",
+    "apkaimes_population",
+    "largest",
+    "population"
+  ]
+}

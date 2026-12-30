@@ -37,6 +37,7 @@ pub const OPS: &[&str] = &[
     "nearest",
     "distance",
     "filter",
+    "sort",
     "join_table",
     "aggregate",
     "points_from_table",
@@ -284,6 +285,27 @@ pub const CATALOG: &[OpDoc] = &[
             ),
         ],
         example: r#"{"op": "filter", "input": "shops", "where": "brand IN ('Rimi', 'Lidl')", "as": "rimi_lidl"}"#,
+    },
+    OpDoc {
+        name: "sort",
+        does: "Orders features by one or more fields and can keep the first ones, e.g. the five largest. Nulls go last in either order; equal features keep their order. Numbers go by value, text by character code (so Ā comes after Z), false before true.",
+        params: &[
+            INPUT,
+            (
+                "by",
+                "field, or list of fields from the most important; for an order of its own, {\"field\": ..., \"descending\": true} (required)",
+            ),
+            (
+                "descending",
+                "largest first, for the fields of `by` without an order of their own (default false)",
+            ),
+            ("limit", "keep only the first N features (default all)"),
+            (
+                "show",
+                "field(s) whose values in the first 20 rows are given in the answer, as `rows`",
+            ),
+        ],
+        example: r#"{"op": "sort", "input": "apkaimes_area", "by": "area_m2", "descending": true, "limit": 5, "show": ["apkaime", "area_m2"], "as": "largest"}"#,
     },
     OpDoc {
         name: "join_table",

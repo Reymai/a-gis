@@ -223,7 +223,9 @@ fn summary_and_inspect_stay_small() {
         let size = i.to_string().len();
         // About 2 000 tokens.
         assert!(size < 8_000, "{file}: inspect answer is {size} bytes");
-        assert_eq!(i["samples"].as_array().unwrap().len(), 5.min(features));
+        assert_eq!(i["features"], features);
+        let size = agis_io::open_summary(&layer).to_string().len();
+        assert!(size < 8_000, "{file}: open answer is {size} bytes");
     }
     let apk = agis_io::open(&path("riga/apkaimes_lks92.shp")).unwrap();
     let s = agis_io::summary(&apk);
@@ -234,6 +236,44 @@ fn summary_and_inspect_stay_small() {
         s["fields"],
         json!([{"name": "gid", "type": "integer"}, {"name": "apkaime", "type": "string"}])
     );
+}
+
+#[test]
+fn inspect_reads_rows_and_chosen_fields() {
+    let layer = agis_io::open(&path("riga/apkaimes_lks92.shp")).unwrap();
+    let ask = |fields: Option<&[&str]>, rows, offset| {
+        let opts = agis_io::InspectOptions {
+            fields: fields.map(|f| f.iter().map(|n| n.to_string()).collect()),
+            rows,
+            offset,
+        };
+        agis_io::inspect_with(&layer, &opts).map_err(|e| e.to_string())
+    };
+    let v = ask(Some(&["apkaime"]), Some(2), 57).unwrap();
+    assert_eq!(v["features"], 58);
+    assert_eq!(v["offset"], 57);
+    assert_eq!(v["rows"].as_array().unwrap().len(), 1);
+    assert!(v["rows"][0]["apkaime"].is_string(), "{v}");
+    assert!(v["rows"][0].get("gid").is_none(), "{v}");
+    // Without `fields`: whole features, the geometry described.
+    let v = ask(None, Some(3), 0).unwrap();
+    assert_eq!(v["rows"][2]["geometry"]["type"], "Polygon");
+    assert!(v["rows"][2]["properties"]["gid"].is_number(), "{v}");
+    // Without `rows`: the statistics of these fields only.
+    let v = ask(Some(&["gid"]), None, 0).unwrap();
+    assert_eq!(v["fields"].as_array().unwrap().len(), 1);
+    assert!(v["fields"][0]["mean"].is_number(), "{v}");
+
+    for (fields, rows, offset, expected) in [
+        (Some(&["Gid"][..]), None, 0, "its fields are: gid, apkaime"),
+        (Some(&[][..]), None, 0, "is empty"),
+        (None, Some(0), 0, "from 1 to 200"),
+        (None, Some(201), 0, "from 1 to 200"),
+        (None, None, 5, "needs `rows`"),
+    ] {
+        let e = ask(fields, rows, offset).unwrap_err();
+        assert!(e.contains(expected), "{e}");
+    }
 }
 
 #[test]

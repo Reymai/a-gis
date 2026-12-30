@@ -4,7 +4,7 @@
 //! the extension. [`summary`] and [`inspect`] are the JSON answers of the `open` and `inspect`
 //! commands, with the CRS described and its accuracy warnings attached.
 
-use agis_core::{Crs, Error, Layer, Result, geom};
+use agis_core::{Crs, Detail, Error, Layer, Result, geom};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -621,13 +621,18 @@ fn round_coords(v: &mut Value, precision: u32) {
     }
 }
 
-fn with_crs(mut v: Value, layer: &Layer) -> Value {
-    let (crs, warnings) = crs_value(layer);
+/// Decimals of coordinates in answers: 0.1 mm.
+fn coordinate_decimals(layer: &Layer) -> u32 {
     let geographic = match layer.crs {
         Some(c) => crs::is_geographic(c).unwrap_or(false),
         None => geom::looks_geographic(layer.bbox()),
     };
-    round_coords(&mut v, if geographic { 9 } else { 4 });
+    if geographic { 9 } else { 4 }
+}
+
+fn with_crs(mut v: Value, layer: &Layer) -> Value {
+    let (crs, warnings) = crs_value(layer);
+    round_coords(&mut v, coordinate_decimals(layer));
     let obj = v.as_object_mut().expect("a struct serialises to an object");
     obj.insert("crs".into(), crs);
     if !warnings.is_empty() {
@@ -644,22 +649,91 @@ pub fn summary(layer: &Layer) -> Value {
     )
 }
 
-/// The answer of `open`: the summary plus the geometry check.
+/// Replaces the bare names and types under `fields` by a description of each field.
+fn with_fields(v: &mut Value, layer: &Layer, chosen: Option<&[String]>, detail: Detail) {
+    let list = serde_json::to_value(layer.describe_fields(chosen, detail)).expect("serialisable");
+    let (Value::Object(v), Value::Object(list)) = (v, list) else {
+        unreachable!("structs serialise to objects")
+    };
+    v.extend(list);
+}
+
+/// The answer of `open`: the summary with a short description of each field, and the geometry
+/// check.
 pub fn open_summary(layer: &Layer) -> Value {
     let mut v = summary(layer);
+    with_fields(&mut v, layer, None, Detail::Brief);
     v["geometry_check"] = geometry_check(layer);
     v
 }
 
-/// The answer of `inspect`: the summary plus sample features, field statistics and the
-/// geometry check.
+/// The most rows [`inspect_with`] gives at a time.
+pub const MAX_ROWS: usize = 200;
+
+/// What to tell about a layer.
+#[derive(Debug, Clone, Default)]
+pub struct InspectOptions {
+    /// Only these fields (default all).
+    pub fields: Option<Vec<String>>,
+    /// Give the first rows instead of the statistics.
+    pub rows: Option<usize>,
+    /// Skip this many rows.
+    pub offset: usize,
+}
+
+/// The answer of `inspect`: the summary with statistics of each field, and the geometry check.
 pub fn inspect(layer: &Layer) -> Value {
-    let mut v = with_crs(
-        serde_json::to_value(layer.inspect()).expect("serialisable"),
-        layer,
-    );
-    v["geometry_check"] = geometry_check(layer);
-    v
+    inspect_with(layer, &InspectOptions::default()).expect("the default options are valid")
+}
+
+/// The answer of `inspect` for chosen fields, or the first rows of the layer.
+pub fn inspect_with(layer: &Layer, opts: &InspectOptions) -> Result<Value> {
+    let chosen = opts.fields.as_deref();
+    if let (Some(chosen), false) = (chosen, layer.features.is_empty()) {
+        let have = layer.fields();
+        if chosen.is_empty() {
+            return Err(Error::Invalid("`fields` is empty; name some fields".into()));
+        }
+        if let Some(n) = chosen.iter().find(|n| !have.iter().any(|f| f.name == **n)) {
+            let have: Vec<String> = have.into_iter().map(|f| f.name).collect();
+            return Err(Error::Invalid(format!(
+                "`fields`: layer `{}` has no field `{n}`; its fields are: {}",
+                layer.id,
+                have.join(", ")
+            )));
+        }
+    }
+    let Some(count) = opts.rows else {
+        if opts.offset > 0 {
+            return Err(Error::Invalid(
+                "`offset` skips rows, so it needs `rows`: how many to give".into(),
+            ));
+        }
+        let mut v = summary(layer);
+        with_fields(&mut v, layer, chosen, Detail::Full);
+        v["geometry_check"] = geometry_check(layer);
+        return Ok(v);
+    };
+    if !(1..=MAX_ROWS).contains(&count) {
+        return Err(Error::Invalid(format!(
+            "`rows` must be from 1 to {MAX_ROWS}, got {count}; use `offset` for later rows, or \
+             export the layer"
+        )));
+    }
+    let mut v = serde_json::json!({
+        "id": layer.id,
+        "features": layer.features.len(),
+        "offset": opts.offset,
+    });
+    v["rows"] = match chosen {
+        Some(fields) => serde_json::to_value(layer.rows(fields, opts.offset, count)),
+        None => serde_json::to_value(layer.samples(opts.offset, count)),
+    }
+    .expect("serialisable");
+    if chosen.is_none() {
+        round_coords(&mut v["rows"], coordinate_decimals(layer));
+    }
+    Ok(v)
 }
 
 /// Features without geometry, with an empty one, and with an invalid one (OGC rules: rings

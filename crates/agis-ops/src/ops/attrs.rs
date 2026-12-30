@@ -1,4 +1,4 @@
-//! Attribute operations: filter, join_table, aggregate.
+//! Attribute operations: filter, sort, join_table, aggregate.
 
 use super::{Ctx, OneOrMany};
 use crate::expr::Expr;
@@ -10,6 +10,7 @@ use agis_core::{Feature, Layer, Result};
 use geo::{Intersects, Within};
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
@@ -64,6 +65,184 @@ pub(crate) fn filter(p: FilterParams, ctx: &mut Ctx) -> Result<Layer> {
         ));
     }
     Ok(layer_like(layer, features))
+}
+
+/// Most rows given by `show`.
+const SHOW_ROWS: usize = 20;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SortParams {
+    input: String,
+    by: Value,
+    #[serde(default)]
+    descending: bool,
+    limit: Option<usize>,
+    show: Option<OneOrMany>,
+}
+
+struct SortKey {
+    field: String,
+    descending: bool,
+}
+
+/// `"a"`, `{"field": "a", "descending": true}` or a list of these.
+fn sort_keys(by: Value, descending: bool) -> Result<Vec<SortKey>> {
+    let one = |v: Value| match v {
+        Value::String(field) => Ok(SortKey { field, descending }),
+        Value::Object(o) => {
+            let known = o.keys().all(|k| k == "field" || k == "descending");
+            match (o.get("field"), o.get("descending")) {
+                (Some(Value::String(f)), None) if known => Ok(SortKey {
+                    field: f.clone(),
+                    descending,
+                }),
+                (Some(Value::String(f)), Some(Value::Bool(d))) if known => Ok(SortKey {
+                    field: f.clone(),
+                    descending: *d,
+                }),
+                _ => Err(()),
+            }
+        }
+        _ => Err(()),
+    };
+    let keys = match by {
+        Value::Array(a) => a.into_iter().map(one).collect(),
+        v => one(v).map(|k| vec![k]),
+    };
+    match keys {
+        Ok(keys) if !keys.is_empty() => Ok(keys),
+        _ => Err(invalid(
+            "`by` must be a field name, {\"field\": name, \"descending\": true} or a list of \
+             these, e.g. [\"district\", {\"field\": \"area_m2\", \"descending\": true}]",
+        )),
+    }
+}
+
+/// The order of two values that are not null. Values of different types never compare equal:
+/// numbers come first, then text, booleans and JSON.
+fn compare(a: &Value, b: &Value) -> Ordering {
+    let rank = |v: &Value| match v {
+        Value::Null => 0,
+        Value::Number(_) => 1,
+        Value::String(_) => 2,
+        Value::Bool(_) => 3,
+        Value::Array(_) | Value::Object(_) => 4,
+    };
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => agis_core::compare_numbers(a, b),
+        (Value::String(a), Value::String(b)) => a.cmp(b),
+        (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
+        (a, b) if rank(a) == 4 && rank(b) == 4 => a.to_string().cmp(&b.to_string()),
+        (a, b) => rank(a).cmp(&rank(b)),
+    }
+}
+
+/// Warns when the order of a field is not the one its values suggest.
+fn check_sort_field(layer: &Layer, field: &str, ctx: &mut Ctx) {
+    let values = || {
+        layer
+            .features
+            .iter()
+            .filter_map(|f| f.properties.get(field))
+            .filter(|v| !v.is_null())
+    };
+    let texts = values().filter(|v| v.is_string()).count();
+    let all = values().count();
+    if texts > 0 && texts < all {
+        ctx.warn(format!(
+            "`{field}` holds text in {texts} feature(s) and other types in {}; numbers come \
+             before text",
+            all - texts
+        ));
+    } else if texts > 0
+        && values().all(|v| {
+            v.as_str()
+                .is_some_and(|s| s.trim().parse::<f64>().is_ok_and(f64::is_finite))
+        })
+        // Texts of one length without signs, such as codes padded with zeros, sort the same.
+        && values().any(|v| {
+            let len = |v: &Value| v.as_str().map(str::len);
+            len(v) != values().next().and_then(len)
+        })
+    {
+        ctx.warn(format!(
+            "`{field}` holds numbers written as text, which sort as text: \"10\" comes before \
+             \"9\""
+        ));
+    }
+}
+
+pub(crate) fn sort(p: SortParams, ctx: &mut Ctx) -> Result<Layer> {
+    let layer = ctx.layer(&p.input)?;
+    let keys = sort_keys(p.by, p.descending)?;
+    let names: Vec<String> = keys.iter().map(|k| k.field.clone()).collect();
+    check_fields(layer, &names, "by")?;
+    let show = p.show.map(OneOrMany::into_vec);
+    if let Some(show) = &show {
+        check_fields(layer, show, "show")?;
+    }
+    if p.limit == Some(0) {
+        return Err(invalid("`limit` must be at least 1"));
+    }
+    for name in &names {
+        check_sort_field(layer, name, ctx);
+    }
+    let values: Vec<Vec<Option<&Value>>> = layer
+        .features
+        .iter()
+        .map(|f| {
+            names
+                .iter()
+                .map(|n| f.properties.get(n).filter(|v| !v.is_null()))
+                .collect()
+        })
+        .collect();
+    let order = |a: &usize, b: &usize| {
+        keys.iter()
+            .enumerate()
+            .map(|(k, key)| match (values[*a][k], values[*b][k]) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(_), None) => Ordering::Less,
+                (Some(a), Some(b)) if key.descending => compare(b, a),
+                (Some(a), Some(b)) => compare(a, b),
+            })
+            .find(|o| o.is_ne())
+            .unwrap_or(Ordering::Equal)
+    };
+    let mut rows: Vec<usize> = (0..layer.features.len()).collect();
+    rows.sort_by(order);
+    for (k, name) in names.iter().enumerate() {
+        let nulls = values.iter().filter(|v| v[k].is_none()).count();
+        if nulls > 0 {
+            ctx.warn(format!("{nulls} feature(s) have no `{name}`; they go last"));
+        }
+    }
+    if let Some(limit) = p.limit.filter(|l| *l < rows.len()) {
+        // Which of equal features are kept depends only on the order of the file.
+        let last = rows[limit - 1];
+        let tied = rows[limit..]
+            .iter()
+            .take_while(|r| order(&last, r).is_eq())
+            .count();
+        if tied > 0 {
+            ctx.warn(format!(
+                "{tied} more feature(s) have the same value as the last one kept; `limit` cut \
+                 between equals"
+            ));
+        }
+        rows.truncate(limit);
+    }
+    let sorted = layer_like(
+        layer,
+        rows.iter().map(|r| layer.features[*r].clone()).collect(),
+    );
+    if let Some(show) = show {
+        let shown = sorted.rows(&show, 0, SHOW_ROWS);
+        ctx.info.insert("rows".into(), serde_json::json!(shown));
+    }
+    Ok(sorted)
 }
 
 /// A join key: text as it is, numbers in their shortest form, so `15` matches `"15"` (but

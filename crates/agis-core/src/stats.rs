@@ -1,18 +1,21 @@
-//! Compact descriptions of a layer for the agent: [`Summary`] (what `open` returns) and
-//! [`Inspection`] (what `inspect` returns). Both stay small whatever the size of the layer:
-//! the agent never gets the layer itself.
+//! Compact descriptions of a layer for the agent: [`Summary`] (its shape), [`FieldStats`]
+//! (what `open` and `inspect` tell about each field) and the first rows. All stay small
+//! whatever the size of the layer: the agent never gets the layer itself.
 
 use crate::{Layer, geom};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Map, Number, Value};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
-/// Features shown by `inspect`.
-pub const SAMPLE_FEATURES: usize = 5;
-/// Fields described by `inspect`; the rest are only named in the summary.
-pub const MAX_FIELD_STATS: usize = 50;
-/// Most frequent values listed per text field.
+/// Bytes of JSON spent on describing fields; the fields after that are only named.
+pub const FIELD_STATS_BYTES: usize = 5_000;
+/// Bytes of JSON spent on the names of fields that are not described.
+pub const FIELD_NAMES_BYTES: usize = 1_200;
+/// Most frequent values listed per field.
 pub const TOP_VALUES: usize = 5;
+/// Example values listed per text field.
+pub const EXAMPLE_VALUES: usize = 3;
 /// Longer text values are cut in samples and top values.
 pub const MAX_TEXT_CHARS: usize = 80;
 /// Distinct values are counted exactly up to this number.
@@ -41,16 +44,30 @@ pub struct FieldInfo {
     pub kind: &'static str,
 }
 
-/// What `inspect` returns: the summary, a few features and statistics per field.
+/// How much [`Layer::describe_fields`] tells about each field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Detail {
+    /// Enough to write a filter: type, nulls, distinct values, range or examples.
+    Brief,
+    /// With means and the most frequent values.
+    Full,
+}
+
+/// The fields of a layer, described within [`FIELD_STATS_BYTES`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Inspection {
-    #[serde(flatten)]
-    pub summary: Summary,
-    pub samples: Vec<Sample>,
-    pub field_stats: Vec<FieldStats>,
-    /// Set when the layer has more than [`MAX_FIELD_STATS`] fields.
+pub struct FieldList {
+    pub fields: Vec<FieldStats>,
+    /// The fields there was no room for.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub fields_not_described: Option<usize>,
+    pub fields_not_described: Option<FieldsLeftOut>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FieldsLeftOut {
+    pub count: usize,
+    /// Their names, as many as fit in [`FIELD_NAMES_BYTES`].
+    pub names: Vec<String>,
+    pub note: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -78,23 +95,123 @@ pub struct FieldStats {
     pub kind: &'static str,
     /// Features where the field is missing or null.
     pub nulls: usize,
-    /// Distinct non-null values; capped at [`MAX_DISTINCT`].
+    /// Distinct non-null values, counted up to [`MAX_DISTINCT`].
     pub distinct: usize,
+    /// Set when there are more distinct values than were counted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub distinct_is_minimum: bool,
+    /// Range of numbers, and of text when every value is an ISO date.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub min: Option<f64>,
+    pub min: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub max: Option<f64>,
+    pub max: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mean: Option<f64>,
-    /// Most frequent values of text fields, ties broken by value.
+    /// Most frequent values, ties in the order of the features; left out when every value is
+    /// different.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub top: Vec<TopValue>,
+    /// A few values where there is neither a range nor `top`, most frequent first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub examples: Vec<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TopValue {
-    pub value: String,
+    pub value: Value,
     pub count: usize,
+}
+
+/// A value for counting: equal numbers are one value, whether written `1` or `1.0`.
+#[derive(PartialEq, Eq, Hash)]
+enum Key<'a> {
+    Bool(bool),
+    Int(i128),
+    Float(u64),
+    Text(&'a str),
+    Json(String),
+}
+
+impl<'a> Key<'a> {
+    fn new(v: &'a Value) -> Key<'a> {
+        match v {
+            Value::Bool(b) => Key::Bool(*b),
+            Value::String(s) => Key::Text(s),
+            Value::Number(n) => match integer(n) {
+                Some(i) => Key::Int(i),
+                None => {
+                    let f = n.as_f64().unwrap_or(f64::NAN);
+                    if f.fract() == 0.0 && f.abs() < 1e18 {
+                        Key::Int(f as i128)
+                    } else {
+                        Key::Float(f.to_bits())
+                    }
+                }
+            },
+            v => Key::Json(v.to_string()),
+        }
+    }
+}
+
+fn integer(n: &Number) -> Option<i128> {
+    n.as_i64()
+        .map(i128::from)
+        .or_else(|| n.as_u64().map(i128::from))
+}
+
+/// Compares two JSON numbers exactly, also a large integer with a float, so that the order is
+/// a total one.
+pub fn compare_numbers(a: &Number, b: &Number) -> Ordering {
+    let float = |n: &Number| n.as_f64().unwrap_or(0.0);
+    // The cast cuts the fraction off and saturates outside the range of i128.
+    let mixed = |i: i128, f: f64| {
+        i.cmp(&(f as i128))
+            .then_with(|| 0.0f64.partial_cmp(&f.fract()).unwrap_or(Ordering::Equal))
+    };
+    match (integer(a), integer(b)) {
+        (Some(a), Some(b)) => a.cmp(&b),
+        (Some(a), None) => mixed(a, float(b)),
+        (None, Some(b)) => mixed(b, float(a)).reverse(),
+        (None, None) => float(a).partial_cmp(&float(b)).unwrap_or(Ordering::Equal),
+    }
+}
+
+/// Whether `s` is an ISO date (`2026-12-30`), or one with a time without an offset
+/// (`2026-12-30T18:28:40`, also with a space, a fraction or `Z`). Such texts of one length
+/// sort by time.
+fn is_iso_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    let like = |pattern: &[u8], text: &[u8]| {
+        pattern.len() == text.len()
+            && pattern.iter().zip(text).all(|(p, t)| match p {
+                b'0' => t.is_ascii_digit(),
+                p => p == t,
+            })
+    };
+    let in_range = |at: usize, max: u8| {
+        let n = (b[at] - b'0') * 10 + (b[at + 1] - b'0');
+        (1..=max).contains(&n)
+    };
+    if b.len() < 10 || !like(b"0000-00-00", &b[..10]) || !in_range(5, 12) || !in_range(8, 31) {
+        return false;
+    }
+    if b.len() == 10 {
+        return true;
+    }
+    if !matches!(b[10], b'T' | b' ') {
+        return false;
+    }
+    let time = b[11..].strip_suffix(b"Z").unwrap_or(&b[11..]);
+    like(b"00:00", time)
+        || like(b"00:00:00", time)
+        || (time.len() > 9
+            && like(b"00:00:00.", &time[..9])
+            && time[9..].iter().all(u8::is_ascii_digit))
+}
+
+/// Bytes `v` takes in an answer, with a comma.
+fn json_size(v: &impl Serialize) -> usize {
+    serde_json::to_string(v).map_or(0, |s| s.len() + 1)
 }
 
 fn json_kind(v: &Value) -> &'static str {
@@ -181,12 +298,92 @@ impl Layer {
         }
     }
 
-    pub fn inspect(&self) -> Inspection {
-        let summary = self.summary();
-        let samples = self
-            .features
+    /// Describes the fields in their order, or only `chosen` ones (which must exist).
+    pub fn describe_fields(&self, chosen: Option<&[String]>, detail: Detail) -> FieldList {
+        let mut all = self.fields();
+        if let Some(chosen) = chosen {
+            all = chosen
+                .iter()
+                .filter_map(|n| all.iter().find(|f| f.name == *n).cloned())
+                .collect();
+        }
+        // A few fields at a time on a large layer, so that a wide one is not read to its end.
+        let threads = if self.features.len() < 10_000 {
+            1
+        } else {
+            std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+        };
+        let mut fields = vec![];
+        let mut used = 0;
+        'all: for batch in all.chunks(threads) {
+            let stats: Vec<FieldStats> = std::thread::scope(|s| {
+                let work: Vec<_> = batch
+                    .iter()
+                    .map(|f| move || self.field_stats(&f.name, f.kind, detail))
+                    .collect();
+                if threads == 1 {
+                    return work.into_iter().map(|w| w()).collect();
+                }
+                let handles: Vec<_> = work.into_iter().map(|w| s.spawn(w)).collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                    .collect()
+            });
+            for f in stats {
+                used += json_size(&f);
+                if used > FIELD_STATS_BYTES && !fields.is_empty() {
+                    break 'all;
+                }
+                fields.push(f);
+            }
+        }
+        let left = &all[fields.len()..];
+        let mut used = 0;
+        let names: Vec<String> = left
             .iter()
-            .take(SAMPLE_FEATURES)
+            .take_while(|f| {
+                used += json_size(&f.name);
+                used <= FIELD_NAMES_BYTES
+            })
+            .map(|f| f.name.clone())
+            .collect();
+        FieldList {
+            fields,
+            fields_not_described: (!left.is_empty()).then_some(FieldsLeftOut {
+                count: left.len(),
+                names,
+                note: "no room to describe these; name some in `fields` of `inspect`",
+            }),
+        }
+    }
+
+    /// The values of `fields` in `count` features from number `offset` on, one object per
+    /// feature. Long texts are cut.
+    pub fn rows(&self, fields: &[String], offset: usize, count: usize) -> Vec<Map<String, Value>> {
+        let row = |f: &crate::Feature| {
+            fields
+                .iter()
+                .map(|n| {
+                    let v = f.properties.get(n).map_or(Value::Null, short_value);
+                    (n.clone(), v)
+                })
+                .collect()
+        };
+        self.features
+            .iter()
+            .skip(offset)
+            .take(count)
+            .map(row)
+            .collect()
+    }
+
+    /// `count` whole features from number `offset` on, their geometries only described.
+    pub fn samples(&self, offset: usize, count: usize) -> Vec<Sample> {
+        self.features
+            .iter()
+            .skip(offset)
+            .take(count)
             .map(|f| Sample {
                 properties: f
                     .properties
@@ -210,31 +407,23 @@ impl Layer {
                     }
                 }),
             })
-            .collect();
-        let described: Vec<&FieldInfo> = summary.fields.iter().take(MAX_FIELD_STATS).collect();
-        let field_stats = described
-            .iter()
-            .map(|fi| self.field_stats(&fi.name, fi.kind))
-            .collect();
-        let fields_not_described = summary
-            .fields
-            .len()
-            .checked_sub(MAX_FIELD_STATS)
-            .filter(|n| *n > 0);
-        Inspection {
-            summary,
-            samples,
-            field_stats,
-            fields_not_described,
-        }
+            .collect()
     }
 
-    fn field_stats(&self, name: &str, kind: &'static str) -> FieldStats {
+    fn field_stats(&self, name: &str, kind: &'static str, detail: Detail) -> FieldStats {
+        struct Seen<'a> {
+            value: &'a Value,
+            count: usize,
+            first: usize,
+        }
         let mut nulls = 0;
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        let mut distinct_capped = false;
-        let (mut min, mut max, mut sum, mut n) = (f64::INFINITY, f64::NEG_INFINITY, 0.0, 0usize);
-        for f in &self.features {
+        let mut seen: HashMap<Key, Seen> = HashMap::new();
+        let mut capped = false;
+        let mut range: Option<(&Value, &Value)> = None;
+        let mut sum = 0.0;
+        // Texts have a range only when all are dates written the same way.
+        let mut dates = kind == "string";
+        for (i, f) in self.features.iter().enumerate() {
             let v = match f.properties.get(name) {
                 None | Some(Value::Null) => {
                     nulls += 1;
@@ -242,57 +431,95 @@ impl Layer {
                 }
                 Some(v) => v,
             };
-            if let Some(x) = v.as_f64() {
-                min = min.min(x);
-                max = max.max(x);
-                sum += x;
-                n += 1;
-            }
-            let key = match v {
-                Value::String(s) => s.clone(),
-                v => v.to_string(),
+            let ranged = match v {
+                Value::Number(n) => {
+                    sum += n.as_f64().unwrap_or(0.0);
+                    true
+                }
+                Value::String(s) if dates => {
+                    dates = is_iso_date(s)
+                        && range.and_then(|(min, _)| min.as_str()).is_none_or(|m| {
+                            m.len() == s.len() && m.as_bytes().get(10) == s.as_bytes().get(10)
+                        });
+                    dates
+                }
+                _ => false,
             };
-            if let Some(c) = counts.get_mut(&key) {
-                *c += 1;
-            } else if counts.len() < MAX_DISTINCT {
-                counts.insert(key, 1);
-            } else {
-                distinct_capped = true;
+            if ranged {
+                let less = |a: &Value, b: &Value| match (a, b) {
+                    (Value::Number(a), Value::Number(b)) => compare_numbers(a, b).is_lt(),
+                    (Value::String(a), Value::String(b)) => a < b,
+                    _ => false,
+                };
+                range = Some(match range {
+                    None => (v, v),
+                    Some((min, max)) => (
+                        if less(v, min) { v } else { min },
+                        if less(max, v) { v } else { max },
+                    ),
+                });
+            }
+            let full = seen.len() >= MAX_DISTINCT;
+            match seen.entry(Key::new(v)) {
+                std::collections::hash_map::Entry::Occupied(mut e) => e.get_mut().count += 1,
+                std::collections::hash_map::Entry::Vacant(e) if !full => {
+                    e.insert(Seen {
+                        value: v,
+                        count: 1,
+                        first: i,
+                    });
+                }
+                _ => capped = true,
             }
         }
-        let numeric = matches!(kind, "integer" | "number") && n > 0;
-        let top = if kind == "string" || kind == "mixed" {
-            let mut top: Vec<(&String, &usize)> = counts.iter().collect();
-            top.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
-            top.into_iter()
+        let numeric = matches!(kind, "integer" | "number");
+        let range = range.filter(|_| numeric || dates);
+        let distinct = seen.len();
+        let mut common: Vec<Seen> = seen.into_values().collect();
+        common.sort_unstable_by(|a, b| b.count.cmp(&a.count).then(a.first.cmp(&b.first)));
+        let repeats = common.first().is_some_and(|s| s.count > 1);
+        // Beside a range, the common values are worth a line only when there are few of them.
+        let few = range.is_none() || distinct <= TOP_VALUES;
+        let top = if detail == Detail::Full && repeats && few {
+            common
+                .iter()
                 .take(TOP_VALUES)
-                .map(|(v, c)| TopValue {
-                    value: truncate(v),
-                    count: *c,
+                .map(|s| TopValue {
+                    value: short_value(s.value),
+                    count: s.count,
                 })
                 .collect()
         } else {
             vec![]
         };
+        let examples = if range.is_none() && top.is_empty() {
+            common
+                .iter()
+                .take(EXAMPLE_VALUES)
+                .map(|s| short_value(s.value))
+                .collect()
+        } else {
+            vec![]
+        };
+        let values = self.features.len() - nulls;
         FieldStats {
             name: name.to_string(),
             kind,
             nulls,
-            distinct: if distinct_capped {
-                MAX_DISTINCT
-            } else {
-                counts.len()
-            },
-            min: numeric.then_some(min),
-            max: numeric.then_some(max),
-            mean: numeric.then(|| sum / n as f64),
+            distinct,
+            distinct_is_minimum: capped,
+            min: range.map(|r| r.0.clone()),
+            max: range.map(|r| r.1.clone()),
+            mean: (detail == Detail::Full && numeric && values > 0).then(|| sum / values as f64),
             top,
+            examples,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{Detail, compare_numbers};
     use crate::{Feature, Layer};
     use geo_types::{Geometry, point};
     use serde_json::json;
@@ -336,21 +563,132 @@ mod tests {
         );
     }
 
+    fn field(l: &Layer, name: &str, detail: Detail) -> serde_json::Value {
+        let list = l.describe_fields(Some(&[name.to_string()]), detail);
+        serde_json::to_value(&list.fields[0]).unwrap()
+    }
+
+    fn table(name: &str, values: serde_json::Value) -> Layer {
+        Layer {
+            id: "t".into(),
+            crs: None,
+            features: values
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| Feature {
+                    geometry: None,
+                    properties: json!({name: v}).as_object().unwrap().clone(),
+                })
+                .collect(),
+        }
+    }
+
     #[test]
-    fn inspect_describes_fields() {
-        let i = layer().inspect();
-        assert_eq!(i.samples.len(), 4);
-        let n = &i.field_stats[1];
-        assert_eq!((n.min, n.max, n.nulls), (Some(1.0), Some(3.0), 1));
-        let name = &i.field_stats[0];
-        assert_eq!(name.top[0].value, "a");
-        assert_eq!(name.top[0].count, 2);
-        assert_eq!(name.distinct, 3);
-        let v = serde_json::to_value(&i).unwrap();
+    fn fields_are_described_briefly_and_in_full() {
+        let l = layer();
         assert_eq!(
-            v["samples"][0]["geometry"]["coordinates"],
-            json!([0.0, 1.0])
+            field(&l, "n", Detail::Brief),
+            json!({"name": "n", "type": "number", "nulls": 1, "distinct": 3, "min": 1, "max": 3})
         );
-        assert_eq!(v["features"], 4);
+        assert_eq!(field(&l, "n", Detail::Full)["mean"], json!(6.5 / 3.0));
+        assert_eq!(
+            field(&l, "name", Detail::Brief)["examples"],
+            json!(["a", "b", 5])
+        );
+        assert_eq!(
+            field(&l, "name", Detail::Full)["top"][0],
+            json!({"value": "a", "count": 2})
+        );
+        assert_eq!(
+            field(&l, "x", Detail::Full),
+            json!({"name": "x", "type": "null", "nulls": 4, "distinct": 0})
+        );
+    }
+
+    #[test]
+    fn values_that_all_differ_are_examples_not_a_ranking() {
+        let l = table("k", json!(["c", "a", "b", "d"]));
+        let f = field(&l, "k", Detail::Full);
+        assert_eq!(f["examples"], json!(["c", "a", "b"]));
+        assert!(f.get("top").is_none(), "{f}");
+        // A number with a few repeated values is a code: its values count.
+        let f = field(&table("k", json!([1, 2, 1.0, 1])), "k", Detail::Full);
+        assert_eq!(f["distinct"], 2);
+        assert_eq!(f["top"][0], json!({"value": 1, "count": 3}));
+    }
+
+    #[test]
+    fn dates_have_a_range() {
+        let range = |v| {
+            let f = field(&table("d", v), "d", Detail::Brief);
+            (f.get("min").cloned(), f.get("max").cloned())
+        };
+        assert_eq!(
+            range(json!(["2026-03-01", null, "2025-12-31", "2026-02-28"])),
+            (Some(json!("2025-12-31")), Some(json!("2026-03-01")))
+        );
+        assert_eq!(
+            range(json!(["2026-03-01T10:00:00Z", "2026-03-01T09:59:59Z"])).0,
+            Some(json!("2026-03-01T09:59:59Z"))
+        );
+        for not_dates in [
+            json!(["2026-03-01", "soon"]),
+            json!(["2026-03-01", "2026-03-01T10:00"]),
+            json!(["2026-13-01"]),
+            json!(["2026-03-01T10:00:00+02:00"]),
+            json!(["ābcdefghi", "2026-03-0ā"]),
+        ] {
+            assert_eq!(range(not_dates.clone()), (None, None), "{not_dates}");
+        }
+    }
+
+    #[test]
+    fn numbers_compare_exactly() {
+        use std::cmp::Ordering::*;
+        let cmp = |a: serde_json::Value, b: serde_json::Value| {
+            compare_numbers(a.as_number().unwrap(), b.as_number().unwrap())
+        };
+        let big = 9_007_199_254_740_993i64; // 2^53 + 1
+        assert_eq!(cmp(json!(big), json!(9_007_199_254_740_992.0)), Greater);
+        assert_eq!(cmp(json!(big - 1), json!(9_007_199_254_740_992.0)), Equal);
+        assert_eq!(cmp(json!(1), json!(1.5)), Less);
+        assert_eq!(cmp(json!(-1), json!(-1.5)), Greater);
+        assert_eq!(cmp(json!(-1.5), json!(-1)), Less);
+        assert_eq!(cmp(json!(u64::MAX), json!(1e300)), Less);
+        assert_eq!(cmp(json!(0), json!(-0.0)), Equal);
+    }
+
+    #[test]
+    fn a_wide_layer_names_what_it_does_not_describe() {
+        let mut l = table("k", json!([1, 2]));
+        for f in &mut l.features {
+            for i in 0..300 {
+                f.properties.insert(format!("field_{i:03}"), json!("text"));
+            }
+        }
+        let list = l.describe_fields(None, Detail::Full);
+        let left = list.fields_not_described.as_ref().unwrap();
+        assert_eq!(list.fields.len() + left.count, 301);
+        assert!(left.names.len() < left.count);
+        assert_eq!(left.names[0], format!("field_{:03}", list.fields.len() - 1));
+        let size = serde_json::to_string(&list).unwrap().len();
+        assert!((5_000..6_600).contains(&size), "{size}");
+        // Asked for by name, a late field is described.
+        assert_eq!(field(&l, "field_299", Detail::Full)["distinct"], 1);
+    }
+
+    #[test]
+    fn rows_and_samples_start_at_the_offset() {
+        let l = layer();
+        let names = ["n".to_string(), "name".to_string()];
+        assert_eq!(
+            json!(l.rows(&names, 1, 2)),
+            json!([{"n": 2.5, "name": "b"}, {"n": 3, "name": "a"}])
+        );
+        assert_eq!(json!(l.rows(&names, 3, 9)), json!([{"n": null, "name": 5}]));
+        assert!(l.rows(&names, 9, 1).is_empty());
+        let s = json!(l.samples(2, 1));
+        assert_eq!(s[0]["geometry"]["coordinates"], json!([4.0, 1.0]));
     }
 }
