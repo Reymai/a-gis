@@ -1497,3 +1497,64 @@ fn buffers_keep_polygons_wound_either_way() {
         assert!((area - 2.0 * 14_312.0).abs() < 10.0, "{id}: {area}");
     }
 }
+
+/// `difference`, `clip` and a zero buffer merge the overlay with the same union.
+#[test]
+fn masks_may_mix_winding_orders() {
+    let rect = |x0: f64, y0: f64, x1: f64, y1: f64| polygon![(x: x0, y: y0), (x: x1, y: y0), (x: x1, y: y1), (x: x0, y: y1)];
+    let layer = |id: &str, polygons: Vec<geo::Polygon<f64>>| Layer {
+        id: id.into(),
+        crs: Some(Crs::LKS92),
+        features: polygons
+            .into_iter()
+            .map(|p| Feature {
+                geometry: Some(p.into()),
+                properties: Map::new(),
+            })
+            .collect(),
+    };
+    let (x, y) = (500_000.0, 300_000.0);
+    let mut s = Session::new();
+    s.insert(layer("base", vec![rect(x, y, x + 1000.0, y + 1000.0)]));
+    // Together 1000 x 600 m, overlapping by 200 m.
+    let left = rect(x, y, x + 600.0, y + 600.0);
+    let right = rect(x + 400.0, y, x + 1000.0, y + 600.0).orient(Direction::Reversed);
+    s.insert(layer("mask", vec![left, right]));
+    // A hole of 10 x 10 m wound like the exterior.
+    let holed = geo::Polygon::new(
+        rect(x, y, x + 100.0, y + 100.0).exterior().clone(),
+        vec![
+            rect(x + 40.0, y + 40.0, x + 50.0, y + 50.0)
+                .exterior()
+                .clone(),
+        ],
+    );
+    s.insert(layer("holed", vec![holed]));
+    for (mut step, expected) in [
+        (
+            json!({"op": "difference", "input": "base", "overlay": "mask"}),
+            400_000.0,
+        ),
+        (
+            json!({"op": "clip", "input": "base", "mask": "mask"}),
+            600_000.0,
+        ),
+        (
+            json!({"op": "buffer", "input": "mask", "distance": 0, "dissolve": true}),
+            600_000.0,
+        ),
+        (json!({"op": "dissolve", "input": "holed"}), 9_900.0),
+    ] {
+        let op = step["op"].as_str().unwrap().to_owned();
+        let (result, out) = (format!("{op}_r"), format!("{op}_area"));
+        step["as"] = json!(result);
+        run(
+            &mut s,
+            json!({"steps": [step, {"op": "area", "input": result, "as": out}]}),
+        )
+        .unwrap();
+        let area = total(&s, &out, "area_m2");
+        // `area` is geodesic: LKS-92 scales areas by up to 0.08 %.
+        assert!((area - expected).abs() < 0.001 * expected, "{step}: {area}");
+    }
+}
