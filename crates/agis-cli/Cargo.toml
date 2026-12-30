@@ -12,6 +12,8 @@ publish.workspace = true
 agis-core.workspace = true
 agis-io.workspace = true
 agis-ops.workspace = true
+agis-render.workspace = true
+agis-mcp.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 
