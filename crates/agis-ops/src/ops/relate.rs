@@ -113,7 +113,7 @@ fn join_one(
 
 pub(crate) fn spatial_join(p: JoinParams, ctx: &mut Ctx) -> Result<Layer> {
     let a = ctx.layer(&p.input)?;
-    let b = align(a, ctx.layer(&p.join)?, &mut ctx.warnings)?;
+    let b = align(a, ctx.layer(&p.join)?, ctx)?;
     let d = match (p.predicate, p.distance) {
         (Predicate::WithinDistance, Some(d)) => {
             require_projected(a, "distance")?;
@@ -243,7 +243,7 @@ fn warn_replaced(layer: &Layer, names: &[&str], ctx: &mut Ctx) {
 
 pub(crate) fn nearest(p: NearestParams, ctx: &mut Ctx) -> Result<Layer> {
     let a = ctx.layer(&p.input)?;
-    let b = align(a, ctx.layer(&p.target)?, &mut ctx.warnings)?;
+    let b = align(a, ctx.layer(&p.target)?, ctx)?;
     require_projected(a, "max_distance")?;
     if !(1..=MAX_K).contains(&p.k) {
         return Err(invalid(format!(
@@ -333,7 +333,7 @@ pub(crate) struct DistanceParams {
 
 pub(crate) fn distance(p: DistanceParams, ctx: &mut Ctx) -> Result<Layer> {
     let a = ctx.layer(&p.input)?;
-    let b = align(a, ctx.layer(&p.target)?, &mut ctx.warnings)?;
+    let b = align(a, ctx.layer(&p.target)?, ctx)?;
     require_projected(a, "distance")?;
     let units = agis_io::crs::info(crs_of(a)?)?.units;
     let field = match p.field {

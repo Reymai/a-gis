@@ -30,6 +30,14 @@ pub(crate) fn reproject(p: Reproject, ctx: &mut Ctx) -> Result<Layer> {
                 ctx.warn(w);
             }
         }
+        let t = agis_io::crs::transformation(from, to)?;
+        if let Some(w) = agis_io::crs::shift_warning(&t) {
+            ctx.warn(w);
+        }
+        ctx.info.insert(
+            "transformation".into(),
+            serde_json::to_value(t).expect("serialisable"),
+        );
     }
     agis_io::reproject(layer, to)
 }

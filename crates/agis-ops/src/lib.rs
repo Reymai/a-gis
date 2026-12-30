@@ -59,7 +59,7 @@ const INPUT: (&str, &str) = ("input", "layer to work on (required)");
 pub const CATALOG: &[OpDoc] = &[
     OpDoc {
         name: "reproject",
-        does: "Moves a layer into another CRS.",
+        does: "Moves a layer into another CRS. The answer's `transformation` gives the method (projection only, null datum shift, Helmert, unsupported grid) and its accuracy in metres (null when unknown).",
         params: &[INPUT, ("crs", "EPSG code to reproject into (required)")],
         example: r#"{"op": "reproject", "input": "addresses_wgs84", "crs": 3059, "as": "addresses_m"}"#,
     },

@@ -319,7 +319,7 @@ pub(crate) fn aggregate(p: AggregateParams, ctx: &mut Ctx) -> Result<Layer> {
     }
     match (&p.source, p.by.clone()) {
         (Some(source), None) => {
-            let source = align(input, ctx.layer(source)?, &mut ctx.warnings)?;
+            let source = align(input, ctx.layer(source)?, ctx)?;
             let plan = plan_stats(&stats, &source)?;
             aggregate_zones(input, &source, &plan, p.predicate, ctx)
         }

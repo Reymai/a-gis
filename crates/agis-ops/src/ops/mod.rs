@@ -35,12 +35,15 @@ pub trait Layers {
 pub struct Output {
     pub layer: Layer,
     pub warnings: Vec<String>,
+    /// Extra fields for the answer about the step, such as `transformation`.
+    pub info: Map<String, Value>,
 }
 
 pub(crate) struct Ctx<'a> {
     pub layers: &'a dyn Layers,
     pub limits: Limits,
     pub warnings: Vec<String>,
+    pub info: Map<String, Value>,
     /// Names of empty layers the step used: field names given for them cannot be checked.
     empty: std::cell::RefCell<Vec<String>>,
 }
@@ -131,6 +134,7 @@ pub fn execute(
         layers,
         limits,
         warnings: vec![],
+        info: Map::new(),
         empty: Default::default(),
     };
     let layer = match op {
@@ -168,6 +172,7 @@ pub fn execute(
     Ok(Output {
         layer,
         warnings: ctx.warnings,
+        info: ctx.info,
     })
 }
 

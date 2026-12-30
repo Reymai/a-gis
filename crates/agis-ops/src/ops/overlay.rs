@@ -158,7 +158,7 @@ fn intersections(a: &Layer, b: &Layer, merge: &FieldMerge, ctx: &mut Ctx) -> Res
 
 pub(crate) fn intersect(p: IntersectParams, ctx: &mut Ctx) -> Result<Layer> {
     let a = ctx.layer(&p.input)?;
-    let b = align(a, ctx.layer(&p.overlay)?, &mut ctx.warnings)?;
+    let b = align(a, ctx.layer(&p.overlay)?, ctx)?;
     let a = repaired(a, &mut ctx.warnings);
     let b = repaired(&b, &mut ctx.warnings).into_owned();
     let a = a.as_ref();
@@ -204,7 +204,7 @@ fn differences(a: &Layer, b: &Layer) -> Result<(Vec<Feature>, usize)> {
 
 pub(crate) fn difference(p: DifferenceParams, ctx: &mut Ctx) -> Result<Layer> {
     let a = ctx.layer(&p.input)?;
-    let b = align(a, ctx.layer(&p.overlay)?, &mut ctx.warnings)?;
+    let b = align(a, ctx.layer(&p.overlay)?, ctx)?;
     let a = repaired(a, &mut ctx.warnings);
     let b = repaired(&b, &mut ctx.warnings).into_owned();
     let a = a.as_ref();
@@ -246,7 +246,7 @@ pub(crate) fn union(p: UnionParams, ctx: &mut Ctx) -> Result<Layer> {
             .collect();
         return Ok(layer_like(a, features));
     };
-    let b = align(a, ctx.layer(overlay)?, &mut ctx.warnings)?;
+    let b = align(a, ctx.layer(overlay)?, ctx)?;
     let b = repaired(&b, &mut ctx.warnings).into_owned();
     polygons_of(a, "input")?;
     let merge = FieldMerge::plan(a, &b, None, &[], &p.prefix, &mut ctx.warnings)?;
@@ -382,7 +382,7 @@ pub(crate) struct ClipParams {
 
 pub(crate) fn clip(p: ClipParams, ctx: &mut Ctx) -> Result<Layer> {
     let a = ctx.layer(&p.input)?;
-    let mask = align(a, ctx.layer(&p.mask)?, &mut ctx.warnings)?;
+    let mask = align(a, ctx.layer(&p.mask)?, ctx)?;
     let mask = repaired(&mask, &mut ctx.warnings).into_owned();
     let a = repaired(a, &mut ctx.warnings);
     let a = a.as_ref();
