@@ -30,6 +30,17 @@ expression: open
       "type": "string"
     }
   ],
+  "geometry_check": {
+    "null": {
+      "count": 0
+    },
+    "empty": {
+      "count": 0
+    },
+    "invalid": {
+      "count": 0
+    }
+  },
   "format": "shapefile",
   "session": [
     "apkaimes"
