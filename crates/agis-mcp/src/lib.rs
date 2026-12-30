@@ -32,8 +32,9 @@ becomes a layer in the session; you get its id, CRS, bounds and fields), `inspec
 see sample features and field statistics, `ops` to list operations and `ops` with a name for \
 its parameters, `run` to apply operations (buffer, intersect, spatial_join, join_table, \
 aggregate, filter, ...) as a list of steps, `render` to draw a map you can look at, and \
-`export` to save a layer. Distances and areas need a CRS in metres: reproject layers in \
-degrees (EPSG:4326) first, e.g. to 3059 for Latvia or the local UTM zone. Answers are summaries; \
+`export` to save a layer. Distances, buffers and areas of layers in degrees (EPSG:4326) are \
+measured on the ellipsoid, in metres; reproject for planar work, e.g. to 3059 for Latvia or the \
+local UTM zone. Answers are summaries; \
 look at the map and the counts to check your result.";
 
 /// How the server is set up.

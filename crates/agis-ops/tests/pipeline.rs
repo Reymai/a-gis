@@ -162,8 +162,8 @@ fn errors_say_what_is_wrong_and_how_to_fix_it() {
             &["missing field `distance`"],
         ),
         (
-            step(json!({"op": "buffer", "input": "addresses_wgs84", "distance": 100})),
-            &["EPSG:4326", "reproject", "3059"],
+            step(json!({"op": "buffer", "input": "addresses_wgs84", "distance": 6e6})),
+            &["at most 5000000 m", "degrees"],
         ),
         (
             step(json!({"op": "buffer", "input": "shop", "distance": 100})),
@@ -1420,4 +1420,107 @@ fn edges_that_stay_off_are_a_warning() {
         let w = answer["layers"][0]["warnings"].to_string();
         assert!(w.contains(text), "{id}: {answer}");
     }
+}
+
+#[test]
+fn degrees_and_metres_give_the_same_answers() {
+    // On the ground against the plane of LKS-92, whose scale is off by up to 0.04 % at Riga.
+    let mut s = example_session();
+    s.insert(open("riga/supermarkets_osm.csv", "shops_wgs84"));
+    // The river again, with its long edges kept in place.
+    let river = open("riga/daugava_ne10m.geojson", "river_wgs84");
+    let (mut dense, _) = agis_io::reproject_edges(&river, Crs::LKS92, true).unwrap();
+    dense.id = "river_dense".into();
+    s.insert(dense);
+    s.insert(river.clone());
+    s.insert(Layer {
+        id: "river_dense_wgs84".into(),
+        ..river
+    });
+    let mut both = |op: Value| -> [Layer; 2] {
+        ["", "_wgs84"].map(|suffix| {
+            let mut op = op.clone();
+            for k in ["input", "join", "target"] {
+                if let Some(v) = op.get(k).and_then(Value::as_str) {
+                    op[k] = json!(format!("{v}{suffix}"));
+                }
+            }
+            let answer = run(&mut s, step(op)).unwrap();
+            let answer = &answer["layers"][0];
+            if !suffix.is_empty() {
+                let method = answer["measure"]["method"].as_str().unwrap();
+                assert!(method.contains("geodesic, in metres"), "{answer}");
+            }
+            s.get(answer["id"].as_str().unwrap()).unwrap().clone()
+        })
+    };
+    let close = |a: &Layer, b: &Layer, field: &str| {
+        for (f, g) in a.features.iter().zip(&b.features) {
+            let (x, y) = (
+                f.properties[field].as_f64().unwrap(),
+                g.properties[field].as_f64().unwrap(),
+            );
+            assert!((x - y).abs() <= 6e-4 * x + 0.2, "{field}: {x} vs {y}");
+        }
+    };
+    let [a, b] = both(json!({"op": "distance", "input": "shops", "target": "river_dense"}));
+    close(&a, &b, "distance_m");
+    let [a, b] = both(
+        json!({"op": "nearest", "input": "addresses", "target": "shops", "k": 2, "fields": []}),
+    );
+    assert_eq!(a.features.len(), b.features.len());
+    close(&a, &b, "nearest_distance");
+    let [a, b] = both(
+        json!({"op": "spatial_join", "input": "addresses", "join": "shops", "predicate": "within_distance", "distance": 500, "how": "all", "fields": ["brand"], "keep_unmatched": false}),
+    );
+    let (n, m) = (a.features.len(), b.features.len());
+    assert!(n > 100 && n.abs_diff(m) * 200 <= n, "{n} vs {m}");
+    let [a, b] =
+        both(json!({"op": "buffer", "input": "shops", "distance": 1000, "dissolve": true}));
+    s.insert(Layer {
+        id: "a".into(),
+        ..a
+    });
+    s.insert(Layer {
+        id: "b".into(),
+        ..b
+    });
+    let mut areas = ["a", "b"].map(|id| {
+        run(
+            &mut s,
+            step(json!({"op": "area", "input": id, "geodesic": true, "field": "m2", "as": format!("{id}_area")})),
+        )
+        .unwrap();
+        s.get(&format!("{id}_area")).unwrap().features[0].properties["m2"]
+            .as_f64()
+            .unwrap()
+    });
+    areas.sort_by(f64::total_cmp);
+    assert!(areas[1] / areas[0] < 1.002, "{areas:?}");
+}
+
+#[test]
+fn an_edge_round_the_world_is_a_warning_when_measuring() {
+    let mut s = Session::new();
+    s.insert(Layer {
+        id: "jump".into(),
+        crs: Some(Crs::WGS84),
+        features: vec![Feature {
+            geometry: Some(Geometry::LineString(
+                vec![(179.0, 10.0), (-179.0, 12.0)].into(),
+            )),
+            properties: Map::new(),
+        }],
+    });
+    let answer = run(
+        &mut s,
+        step(json!({"op": "buffer", "input": "jump", "distance": 1000})),
+    )
+    .unwrap();
+    assert!(
+        answer["layers"][0]["warnings"]
+            .to_string()
+            .contains("antimeridian"),
+        "{answer}"
+    );
 }

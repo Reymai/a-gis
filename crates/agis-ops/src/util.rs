@@ -38,9 +38,40 @@ fn utm_for(layer: &Layer) -> Option<u32> {
     })
 }
 
-/// Distances in degrees mean nothing on the ground, and Mercator metres are stretched by
-/// 1/cos(latitude) (×1.8 at Riga), so operations with a distance in metres refuse layers in a
-/// geographic or Mercator CRS and say what to reproject to.
+/// Whether an operation with a distance works in metres on the ellipsoid (the layer has a CRS in
+/// degrees), and notes that in the answer; otherwise the layer must be [`require_projected`].
+pub(crate) fn on_ellipsoid(layer: &Layer, param: &str, ctx: &mut crate::ops::Ctx) -> Result<bool> {
+    if layer.crs.is_none() || !is_geographic(layer)? {
+        require_projected(layer, param)?;
+        return Ok(false);
+    }
+    ctx.info.insert(
+        "measure".into(),
+        serde_json::json!({
+            "method": "geodesic, in metres on the WGS84 ellipsoid",
+            "accuracy": MEASURE_ACCURACY,
+        }),
+    );
+    let bad = layer
+        .features
+        .iter()
+        .filter_map(|f| f.geometry.as_ref())
+        .filter(|g| crate::geodesic::spans_half_the_world(g))
+        .count();
+    if bad > 0 {
+        ctx.warnings.push(format!(
+            "{bad} feature(s) of `{}` have an edge of over 180° of longitude: it is taken as it \
+             is, round the world, but it was probably meant to cross the antimeridian (±180°); \
+             split such features there",
+            layer.id
+        ));
+    }
+    Ok(true)
+}
+
+/// Mercator metres are stretched by 1/cos(latitude) (×1.8 at Riga), and degrees without a known
+/// CRS cannot be measured, so operations with a distance refuse such layers and say what to
+/// reproject to.
 pub(crate) fn require_projected(layer: &Layer, param: &str) -> Result<()> {
     let mercator = match layer.crs {
         Some(c) => agis_io::crs::is_mercator(c)?,
@@ -231,7 +262,7 @@ pub(crate) fn polygons_of(layer: &Layer, role: &str) -> Result<Vec<(usize, Multi
 /// they are fixed first, with a warning. Borrowed as it is when everything is valid.
 pub(crate) fn repaired<'a>(layer: &'a Layer, warnings: &mut Vec<String>) -> Cow<'a, Layer> {
     use geo::{MakeValid, Validation};
-    let bad: Vec<usize> = crate::par::map(&layer.features, |_, f| {
+    let bad: Vec<usize> = crate::par::map_slow(&layer.features, |f| {
         f.geometry
             .as_ref()
             .is_some_and(|g| is_polygonal(g) && !g.is_valid())
