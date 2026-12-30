@@ -161,7 +161,7 @@ pub(crate) fn edges_info(shift: &agis_io::EdgeShift, warnings: &mut Vec<String>)
     }
     if shift.unchecked_edges > 0 {
         warnings.push(format!(
-            "{} long edges span over 180° of longitude, cross the antimeridian or cross places \
+            "{} long edge(s) span over 180° of longitude, cross the antimeridian or cross places \
              this CRS cannot show; they were left straight and can be far off",
             shift.unchecked_edges
         ));

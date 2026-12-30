@@ -888,6 +888,7 @@ fn walk_edges(
                     mercator,
                     feature: i,
                     max_added,
+                    unchecked: false,
                     shift: &mut shift,
                 };
                 edges.geometry(g)?;
@@ -908,6 +909,8 @@ struct Edges<'a> {
     mercator: bool,
     feature: usize,
     max_added: usize,
+    /// Whether a piece of the present edge could not be checked.
+    unchecked: bool,
     shift: &'a mut EdgeShift,
 }
 
@@ -941,7 +944,9 @@ impl Edges<'_> {
         for &c in &l.0 {
             let moved = self.mover.vertex(self.feature, c)?;
             if let Some((a, moved_a)) = previous {
+                self.unchecked = false;
                 self.edge(a, c, moved_a, moved, 0, &mut out);
+                self.shift.unchecked_edges += usize::from(self.unchecked);
             }
             out.push(moved);
             previous = Some((c, moved));
@@ -974,7 +979,7 @@ impl Edges<'_> {
             f64::INFINITY
         };
         if src_jump || (mb.x - ma.x).abs() > half_world {
-            self.shift.unchecked_edges += 1;
+            self.unchecked = true;
             return;
         }
         // The curve can cross the straight line (an edge over the central meridian), so the
@@ -987,7 +992,7 @@ impl Edges<'_> {
             .collect::<std::result::Result<Vec<_>, _>>()
             .map(|v| [v[0], v[1], v[2]])
         else {
-            self.shift.unchecked_edges += 1;
+            self.unchecked = true;
             return;
         };
         let gap = [moved, q1, q3]
@@ -1033,7 +1038,8 @@ impl Edges<'_> {
             d * METRES_PER_DEGREE
         } else if self.mercator {
             // Mercator metres are stretched by 1/cos(latitude); see `mercator_units_warning`.
-            d * crs.to_meter() / (p.y * crs.to_meter() / 6_378_137.0).cosh()
+            let y = p.y * crs.to_meter() - crs.false_northing();
+            d * crs.to_meter() / (y / 6_378_137.0).cosh()
         } else {
             d * crs.to_meter()
         }
@@ -1600,6 +1606,14 @@ mod tests {
         let (_, back) = reproject_edges(&moved, Crs::WGS84, false).unwrap();
         let ratio = there.max_shift_m / back.max_shift_m;
         assert!((0.98..1.02).contains(&ratio), "{there:?} {back:?}");
+        // EPSG:5641 has a false northing of 10 000 km; 3395 has none.
+        let layer = lines(Crs::WGS84, vec![vec![(-45.0, 0.0), (-41.0, 2.0)]]);
+        let shift = |to| {
+            let (_, s) = reproject_edges(&layer, Crs::epsg(to), false).unwrap();
+            s.max_shift_m
+        };
+        let ratio = shift(5641) / shift(3395);
+        assert!((0.98..1.02).contains(&ratio), "{ratio}");
     }
 
     #[test]
