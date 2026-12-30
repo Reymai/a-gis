@@ -1421,3 +1421,65 @@ fn edges_that_stay_off_are_a_warning() {
         assert!(w.contains(text), "{id}: {answer}");
     }
 }
+
+#[test]
+fn unions_do_not_depend_on_the_direction_of_rings() {
+    // Two squares of 100 m that overlap by half, one clockwise.
+    let square = |x: f64, clockwise: bool| {
+        let mut ring = vec![
+            (x, 0.0),
+            (x + 100.0, 0.0),
+            (x + 100.0, 100.0),
+            (x, 100.0),
+            (x, 0.0),
+        ];
+        if clockwise {
+            ring.reverse();
+        }
+        Layer {
+            id: format!("s{x}"),
+            crs: Some(Crs::epsg(32635)),
+            features: vec![Feature {
+                geometry: Some(Geometry::Polygon(agis_core::geo_types::Polygon::new(
+                    ring.into(),
+                    vec![],
+                ))),
+                properties: Map::new(),
+            }],
+        }
+    };
+    let mut s = Session::new();
+    let (a, b) = (square(0.0, false), square(50.0, true));
+    let mut both = a.clone();
+    both.id = "both".into();
+    both.features.extend(b.features.clone());
+    for l in [a, b, both] {
+        s.insert(l);
+    }
+    for op in [
+        json!({"op": "dissolve", "input": "both", "as": "u"}),
+        json!({"op": "clip", "input": "s0", "mask": "both", "as": "c"}),
+        json!({"op": "difference", "input": "s0", "overlay": "both", "as": "d"}),
+    ] {
+        let id = op["as"].as_str().unwrap().to_string();
+        run(&mut s, step(op)).unwrap();
+        run(
+            &mut s,
+            step(json!({"op": "area", "input": id, "as": format!("{id}_area")})),
+        )
+        .unwrap();
+        let area: f64 = s
+            .get(&format!("{id}_area"))
+            .unwrap()
+            .features
+            .iter()
+            .filter_map(|f| f.properties["area_m2"].as_f64())
+            .sum();
+        let expected = match id.as_str() {
+            "u" => 15_000.0,
+            "c" => 10_000.0,
+            _ => 0.0,
+        };
+        assert!((area - expected).abs() < 1e-3, "{id}: {area}");
+    }
+}

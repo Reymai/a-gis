@@ -12,17 +12,17 @@ use crate::util::{
 };
 use agis_core::geo_types::{Geometry, LineString, MultiLineString, MultiPoint, MultiPolygon};
 use agis_core::{Feature, Layer, Result};
+use geo::orient::{Direction, Orient};
 use geo::{Area, BooleanOps, Intersects, unary_union};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
 /// The union of some polygons.
 pub(crate) fn union_all(parts: &[MultiPolygon<f64>]) -> MultiPolygon<f64> {
-    match parts {
-        [] => MultiPolygon(vec![]),
-        [one] => unary_union([one]),
-        _ => unary_union(parts.iter()),
-    }
+    // `unary_union` counts turns: a clockwise polygon would cancel a counter-clockwise one
+    // where they overlap.
+    let parts = crate::par::map(parts, |_, p| p.orient(Direction::Default));
+    unary_union(parts.iter())
 }
 
 fn lines_of(g: &Geometry<f64>) -> Option<MultiLineString<f64>> {
