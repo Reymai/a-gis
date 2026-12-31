@@ -1,112 +1,189 @@
+<div align="center">
+
+<img src="docs/assets/icon.svg" width="112" height="112" alt="">
+
 # A-GIS
 
-A lightweight headless GIS engine in Rust for AI agents: one small binary with an MCP server and a
-CLI. The agent reads geodata, runs spatial analysis and draws a map image, without QGIS running.
+**A GIS engine for AI agents.** One small binary that reads geodata, runs spatial analysis and draws maps,<br>
+as an MCP server and a command line. No QGIS, GDAL or Python needed.
 
-**Status: stage 3** (maps and MCP). The engine opens, inspects and converts GeoJSON, CSV and
-Shapefiles (also zipped), reprojects between EPSG codes, runs 22 spatial operations in pipelines,
-and draws maps to PNG and SVG. `agis mcp` serves the same commands to agents as six MCP tools.
-In the agent exam, Claude Code solved all five scenarios of the spec with only these tools
-([docs/agent-exam.md](docs/agent-exam.md)).
+[![CI](https://github.com/Reymai/a-gis/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Reymai/a-gis/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Reymai/a-gis)](https://github.com/Reymai/a-gis/releases)
+[![License: MIT](https://img.shields.io/github/license/Reymai/a-gis)](LICENSE)
 
-## With Claude Code
+[Install](#install) · [Command line](#command-line) · [Operations](#what-it-can-do) · [Usage guide](docs/usage.md) · [Contributing](CONTRIBUTING.md)
+
+</div>
+
+## Ask a question, get a map
+
+> We are looking for a place to open a new supermarket in Riga. Find the parts of the city that are more
+> than 1 km from every existing supermarket, tell me which five neighbourhoods have the most such area,
+> and make a map.
+
+![Map of Riga: the areas more than 1 km from a supermarket in orange, the five neighbourhoods with the most such area in dark orange](docs/assets/riga-supermarkets.png)
+
+> About 152 km² of Riga, half of the 304 km² covered by the neighbourhood layer, is more than 1 km in a
+> straight line from every Rimi, Maxima and Lidl in your list.
+>
+> | Neighbourhood | Area beyond 1 km | Share of neighbourhood |
+> |---|---|---|
+> | Kleisti | 18.0 km² | 96% |
+> | Trīsciems | 10.8 km² | 96% |
+> | Mangaļsala | 8.3 km² | 100% |
+> | Spilve | 8.2 km² | 85% |
+> | Buļļi | 7.3 km² | 100% |
+
+Claude Code answered this with only the A-GIS tools. The question and the answer are shortened; the map
+is as the agent drew it. The areas match QGIS on the same data.
+
+<sub>Map data: © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (ODbL), © Rīgas dome
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Details in [testdata/README.md](testdata/README.md).</sub>
+
+## Why A-GIS
+
+- **Made for agents.** Six tools, short JSON answers (about 2,000 tokens at most) and errors that say how
+  to fix them. The agent gets the map as an image, so it can look at its own result.
+- **Says what it assumed.** A guessed coordinate system, swapped coordinates, invalid polygons or an
+  approximate datum shift come back as warnings, not as silently wrong numbers.
+- **Checked against QGIS and GDAL.** The test suite compares results with
+  [references](testdata/README.md#references) made by both.
+- **Repeatable.** An analysis is a JSON pipeline that you can save, review and run again.
+- **Small and local.** Under 10 MB, with nothing else to install. It makes no network connections, and the
+  MCP server reads and writes files only inside the folder you give it.
+
+## Install
+
+### 1. Get the binary
+
+**macOS and Linux**
 
 ```sh
-cargo build --release -p agis-cli
-claude mcp add agis -- "$PWD/target/release/agis" mcp --root /path/to/your/data
+version=0.1.0
+case "$(uname -s)" in Darwin) os=apple-darwin ;; *) os=unknown-linux-musl ;; esac
+arch=$(uname -m | sed 's/arm64/aarch64/')
+curl -fsSL "https://github.com/Reymai/a-gis/releases/download/v$version/agis-$version-$arch-$os.tar.gz" | tar -xz
+"./agis-$version-$arch-$os/agis" --version
 ```
 
-A plugin with this server, a GIS method skill and an auditor agent is in [plugin/](plugin/README.md).
-It can be installed once the npm packages are published
-([docs/distribution.md](docs/distribution.md)).
+Move `agis` to a folder on your `PATH`, such as `/usr/local/bin`.
 
-The server reads and writes files only inside `--root`, which is required: point it at a data
-folder, never your home folder. The agent gets six tools: `open`, `inspect`, `run`, `render`, `export` and `ops`. Answers are short
-JSON summaries (at most about 2 000 tokens); `render` also returns the map as an image, so the
-agent can look at its result.
+**Windows (x64)**: download the `.zip` from the [releases](https://github.com/Reymai/a-gis/releases) and
+unpack it.
 
-## Usage
+The binaries are not signed yet. macOS blocks the program if you download the archive with a browser, so
+use `curl` as above. On Windows, SmartScreen may show a warning. To check where an archive was built:
+`gh attestation verify FILE --repo Reymai/a-gis`.
+
+**From source**, with Rust 1.90 or later:
 
 ```sh
-agis open testdata/riga/apkaimes_lks92.zip          # id, features, CRS, bounds, what each field holds
-agis inspect testdata/riga/addresses_vzd.csv        # plus means and most common values of the fields
-agis inspect testdata/riga/supermarkets_osm.csv --fields brand,wkt --rows 5   # read rows
-agis export testdata/riga/apkaimes_lks92.shp -o apkaimes.geojson --crs 4326
-agis export points.csv --x E --y N --source-crs 3059 -o points.shp
-agis ops                                            # the operations of `run`
-agis run testdata/pipelines/s2_shop_candidates.json # a pipeline of operations
-agis render joined.geojson river.geojson -o map.png \
-  --style '{"color_by": "population", "label": "apkaime"}' --style '{"stroke": "#3a7bd5"}' \
-  --extent 1 --title "Population"                   # PNG and SVG, legend, scale bar
-agis mcp --root data/                               # the MCP server on stdin/stdout
+cargo install --locked --git https://github.com/Reymai/a-gis agis-cli
 ```
 
-Every command prints one JSON document. `open` and `inspect` never print the layer itself, only a
-summary that stays under about 2 000 tokens; `inspect --rows N` reads the values of up to 200 rows.
-Warnings say when a CRS was assumed, when a datum shift
-is approximate, when coordinates look swapped or are 0,0 placeholders, or when field names were
-shortened for a Shapefile. Every reprojection (`reproject`, `export` with a CRS, and steps that
-bring a second layer into the CRS of the first, under `aligned`) reports its `transformation`:
-the method and its accuracy in metres, or null when unknown. Errors say how to fix them.
+> [!NOTE]
+> **Not yet:** the npm package `@a-gis/cli` and the [Claude Code plugin](plugin/README.md) are not
+> published. They will make this step unnecessary.
 
-A straight edge between two vertices is a curve in another CRS, so operations add vertices to long
-edges that would otherwise move by over 0.1 m, and report them under `edges`. `export` and maps move
-only the vertices, as GDAL and QGIS do; `export` warns when an edge moves by a metre or more.
-To compare such a file with its source, `reproject` it back with `"densify": false` first.
+### 2. Connect your agent
 
-Distances are in metres for layers in degrees too: `buffer`, `distance`, `nearest` and
-`within_distance` work on the WGS84 ellipsoid, across the antimeridian and around the poles. In a
-projected CRS they are planar, in its units.
+**Claude Code**
 
-The built-in EPSG set includes LKS-2020 (EPSG:10305/10306, in force in Latvia since 1 October 2026).
-Between LKS-92 and LKS-2020 A-GIS applies a null shift and says so: the two differ by about
-0.07–0.15 m, and the NTv2 grid that corrects this is not shipped.
+```sh
+claude mcp add agis -- /path/to/agis mcp --root /path/to/your/data
+```
 
-| | Read | Write |
-|---|---|---|
-| GeoJSON | `crs` member (legacy) or WGS84 | RFC 7946 rings; legacy `crs` member, with a warning, when not WGS84 |
-| CSV | `lon`/`lat`, `x`/`y` or a WKT column; or a table without geometry; the CRS from a `.prj` beside it | points as two columns, other geometry as WKT; a `.prj` beside it |
-| Shapefile | `.prj` (OGC or ESRI WKT), `.cpg` encoding, `.zip` | `.shp .shx .dbf .prj .cpg`, UTF-8 |
+**Other MCP clients** start the same command over stdio. Many take this form:
 
-Coordinates are always written x, y (easting, northing or longitude, latitude), as GDAL and QGIS
-do, even where the EPSG axis order of the CRS is the other way round (3059 is northing, easting).
+```json
+{
+  "mcpServers": {
+    "agis": {
+      "command": "/path/to/agis",
+      "args": ["mcp", "--root", "/path/to/your/data"]
+    }
+  }
+}
+```
 
-Coordinates in GeoJSON and CSV are rounded to 0.1 mm (9 decimals in degrees, 4 in metres), so
-the same input gives the same bytes. Where that would make a valid polygon invalid, the layer gets
-more decimals and a warning. `export` never overwrites a file unless given `--overwrite`.
+A-GIS is tested with Claude Code. Point `--root` at a data folder, never at your home folder.
 
-## Layout
+Then ask, for example: *"Which of these addresses are in each delivery zone? Make a map."*
 
-| Crate | Role |
+## Command line
+
+Every tool is also a command that prints JSON. This is the question from above as a pipeline. Clone the
+repository for the data, and save this in its root as `gaps.json`:
+
+```json
+{
+  "inputs": {
+    "shops": "testdata/riga/supermarkets_osm.csv",
+    "districts": "testdata/riga/apkaimes_lks92.zip"
+  },
+  "steps": [
+    { "op": "reproject", "input": "shops", "crs": 3059, "as": "shops_m" },
+    { "op": "buffer", "input": "shops_m", "distance": 1000, "dissolve": true, "as": "served" },
+    { "op": "difference", "input": "districts", "overlay": "served", "as": "gaps" },
+    { "op": "area", "input": "gaps", "field": "m2", "as": "gaps_m2" },
+    { "op": "sort", "input": "gaps_m2", "by": "m2", "descending": true, "limit": 5, "as": "top5" }
+  ],
+  "outputs": { "top5": "top5.geojson" }
+}
+```
+
+```sh
+agis run gaps.json
+agis inspect top5.geojson --fields apkaime,m2 --rows 5
+agis render testdata/riga/apkaimes_lks92.zip top5.geojson -o map.png \
+  --style '{"fill": "#f4f4f2"}' --style '{"fill": "#dd6127", "label": "apkaime"}' \
+  --title "More than 1 km from a supermarket"
+```
+
+`agis ops` lists the operations, and `agis ops buffer` explains one with an example. The
+[usage guide](docs/usage.md) covers the other commands, coordinate systems, distances and formats.
+
+## What it can do
+
+| | |
 |---|---|
-| `agis-core` | Layer, session and CRS model, errors |
-| `agis-io` | GeoJSON, CSV (lat/lon or WKT), Shapefile; reprojection |
-| `agis-ops` | Spatial operations (`buffer`, `intersect`, `spatial_join`, …) |
-| `agis-render` | Maps to SVG and PNG |
-| `agis-mcp` | MCP server: `open`, `inspect`, `run`, `render`, `export`, `ops` |
-| `agis-cli` | The `agis` binary, same commands as the MCP server |
+| **Read and write** | GeoJSON, CSV (coordinates or WKT), Shapefile; also reads zipped Shapefiles |
+| **Coordinate systems** | Reprojection between EPSG codes, with the method and its accuracy in every answer |
+| **Overlay** | `intersect`, `difference`, `union`, `dissolve`, `clip` |
+| **Relate** | `spatial_join`, `nearest`, `distance`, `aggregate` |
+| **Geometry** | `buffer`, `centroid`, `simplify`, `convex_hull`, `area`, `length`, `reproject` |
+| **Tables** | `filter`, `sort`, `join_table` |
+| **Create** | `points_from_table`, `bbox`, `grid` |
+| **Maps** | PNG and SVG with colours by value or category, labels, a legend and a scale bar |
 
-## Development
+The MCP server offers all this as six tools: `open`, `inspect`, `run`, `render`, `export` and `ops`.
 
-```sh
-cargo test                          # everything, including insta snapshots of answers and maps
-tools/agent_exam.sh /tmp/exam       # the agent exam through Claude Code (needs `claude`)
-python3 tools/risk_check.py  # geo vs GEOS, proj4rs vs PROJ (needs GDAL Python bindings)
-tools/make_references.sh            # regenerate references (needs GDAL and QGIS)
-```
+| Neighbourhoods by population | Addresses by delivery zone |
+|---|---|
+| ![Choropleth map of Riga by population](docs/agent-exam/s4-riga_population.png) | ![Map of 3,000 addresses in three delivery zones](docs/agent-exam/s1-zones_map.png) |
 
-Test data and its sources: [testdata/README.md](testdata/README.md). Stack versions and licences:
-[docs/stack.md](docs/stack.md). Stage reports: [stage 0](docs/stage-0-report.md),
-[stage 1](docs/stage-1-report.md), [stage 2](docs/stage-2-report.md),
-[stage 3](docs/stage-3-report.md).
+An agent drew these maps too. See the [agent exam](docs/agent-exam.md) for the prompts, the checks and
+what went wrong.
+
+## Limits
+
+- No rasters, GeoPackage or PostGIS yet, and no basemap under the maps.
+- Grid-based datum shifts are not included. Where one is needed, A-GIS uses an approximate shift and says so.
+- The whole layer is held in memory.
+
+What comes next is in the [roadmap](https://github.com/Reymai/a-gis/issues/16).
+
+## Contributing
+
+Bug reports with a small file that shows the problem help most.
+[Open an issue](https://github.com/Reymai/a-gis/issues/new/choose), or read [CONTRIBUTING.md](CONTRIBUTING.md)
+to build and test A-GIS. Report security problems [in private](SECURITY.md).
+
+A-GIS is written by Raimonds Makars together with Claude (Anthropic): Claude drafts most code, tests and
+documents, and a human reviews them. Commits say so with a `Co-Authored-By` line.
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). The binary embeds the Noto Sans font (SIL Open Font License) and
-links `rmcp` (Apache-2.0): see [NOTICE.md](NOTICE.md), which ships with every binary. The test data under `testdata/` keeps the licences of its sources (CC BY 4.0, ODbL 1.0, public domain), listed in [testdata/README.md](testdata/README.md).
-
-## Authorship
-
-A-GIS is written by Raimonds Makars together with Claude (Anthropic): most code, tests and
-documents are drafted by Claude and reviewed by a human. Commits say so with a `Co-Authored-By`
-line.
+[MIT](LICENSE). The binary also includes the Noto Sans font (OFL 1.1) and Rust crates under permissive
+licences: see [NOTICE.md](NOTICE.md). The files in `testdata/` keep the licences of their sources, listed in
+[testdata/README.md](testdata/README.md).

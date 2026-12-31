@@ -109,8 +109,8 @@ The main package is not called `a-gis`, because npm
 an existing one (`agis`) only in punctuation. Scoped names are exempt.
 
 The first publish has to be by hand: npm's trusted publishing (from GitHub Actions, without a
-token) is set per package, and the package has to exist first. For the directory the plugin still
-needs an icon.
+token) is set per package, and the package has to exist first. The plugin's icon for the directory is
+`plugin/.claude-plugin/icon.png`, drawn from `docs/assets/icon.svg`.
 
 A wrong hash in the lockfile does not stop the installation: npm skips an optional package that
 fails its check, and the server then says that `@a-gis/<platform>` is not installed.
