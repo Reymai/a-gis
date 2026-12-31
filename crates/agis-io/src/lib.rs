@@ -15,6 +15,7 @@ mod format_csv;
 mod format_geojson;
 mod format_shp;
 mod output;
+pub mod valid;
 
 pub use archive::{DEFAULT_MAX_BYTES, ReadLimits};
 pub use crs::{CrsInfo, EdgeShift, reproject, reproject_edges, reproject_in_place};
@@ -450,27 +451,35 @@ fn encode(
     if let Some(p) = precision
         && format != Format::Shapefile
     {
-        let broken = broken_by_rounding(layer, p);
+        let broken = broken_by_rounding(layer, p, None);
         if !broken.is_empty() {
-            let which = listed(&broken);
+            let (n, which) = (broken.len(), listed(&broken));
             if opts.precision.is_some() {
                 warnings.push(format!(
-                    "rounding to {p} decimals makes {} valid polygon(s) invalid (features \
-                     {which}); use a higher precision, or leave it out for the default",
-                    broken.len(),
+                    "rounding to {p} decimals makes {n} valid polygon(s) invalid (features \
+                     {which}); use a higher precision, or leave it out for the default"
                 ));
             } else {
-                // The whole layer gets more decimals, so that shared borders stay the same.
-                let enough = (p + 1..format_geojson::MAX_PRECISION)
-                    .find(|p| broken_by_rounding(layer, *p).is_empty())
-                    .unwrap_or(format_geojson::MAX_PRECISION);
+                // The whole layer gets more decimals, so that shared borders stay the same. More
+                // decimals can break another polygon, so the last word is a look at all of them.
+                precision = (p + 1..=format_geojson::MAX_PRECISION).find(|&p| {
+                    broken_by_rounding(layer, p, Some(&broken)).is_empty()
+                        && broken_by_rounding(layer, p, None).is_empty()
+                });
+                let (written, others) = match precision {
+                    Some(enough) => (
+                        format!("have {enough} decimals instead of {p}"),
+                        format!(
+                            ". Give `precision` {enough} to other files that share borders with \
+                             this one"
+                        ),
+                    ),
+                    None => (format!("are not rounded to {p} decimals"), String::new()),
+                };
                 warnings.push(format!(
-                    "coordinates have {enough} decimals instead of {p}: with {p}, {} valid \
-                     polygon(s) would become invalid (features {which}). Very narrow gaps or \
-                     spikes cause this",
-                    broken.len(),
+                    "coordinates {written}: with {p}, {n} valid polygon(s) would become invalid \
+                     (features {which}). Very narrow gaps or spikes cause this{others}"
                 ));
-                precision = Some(enough);
             }
         }
     }
@@ -551,36 +560,34 @@ fn encode(
     Ok((exported, files, stale))
 }
 
-/// The valid polygons that rounding to `precision` decimals would make invalid: it moves vertices,
-/// and can put two of them in one place or an edge across another.
-fn broken_by_rounding(layer: &Layer, precision: u32) -> Vec<usize> {
-    use agis_core::geo_types::Geometry as G;
-    use geo::Validation;
-    layer
-        .features
-        .iter()
-        .enumerate()
-        .filter_map(|(i, f)| {
-            let g = f.geometry.as_ref()?;
-            if !matches!(g, G::Polygon(_) | G::MultiPolygon(_)) {
-                return None;
-            }
-            // Rounding that moves no vertex cannot break anything: most layers stop here.
-            let mut moved = false;
-            let mut rounded = g.clone();
-            geom::try_map_coords(&mut rounded, &mut |c| {
-                let (x, y) = (
-                    format_geojson::round(c.x, Some(precision)),
-                    format_geojson::round(c.y, Some(precision)),
-                );
-                moved |= x != c.x || y != c.y;
-                (c.x, c.y) = (x, y);
-                Ok::<_, std::convert::Infallible>(())
-            })
-            .ok()?;
-            (moved && !rounded.is_valid() && g.is_valid()).then_some(i)
-        })
-        .collect()
+/// The features (all, or only some) with valid polygons that rounding to `precision` decimals would
+/// make invalid: it moves vertices, and can put two of them in one place or an edge across another.
+fn broken_by_rounding(layer: &Layer, precision: u32, only: Option<&[usize]>) -> Vec<usize> {
+    let breaks = |&i: &usize| {
+        let Some(g) = &layer.features[i].geometry else {
+            return false;
+        };
+        // Rounding that moves no vertex cannot break anything: most layers stop here.
+        let mut moved = false;
+        let mut rounded = g.clone();
+        let Ok(()) = geom::try_map_coords(&mut rounded, &mut |c| {
+            let (x, y) = (
+                format_geojson::round(c.x, Some(precision)),
+                format_geojson::round(c.y, Some(precision)),
+            );
+            moved |= x != c.x || y != c.y;
+            (c.x, c.y) = (x, y);
+            Ok::<_, std::convert::Infallible>(())
+        });
+        moved
+            && !valid::polygons_are_valid(&rounded)
+            // Those in `only` are known to be valid as they are.
+            && (only.is_some() || valid::polygons_are_valid(g))
+    };
+    match only {
+        Some(some) => some.iter().copied().filter(breaks).collect(),
+        None => (0..layer.features.len()).filter(breaks).collect(),
+    }
 }
 
 /// The first few indices, for a message.
@@ -764,6 +771,8 @@ pub fn geometry_check(layer: &Layer) -> Value {
     let check = |f: &agis_core::Feature| match &f.geometry {
         None => State::Null,
         Some(g) if geom::vertex_count(g) == 0 => State::Empty,
+        Some(g) if valid::is_valid(g) => State::Ok,
+        // Slower, and says why.
         Some(g) => match g.check_validation() {
             Ok(()) => State::Ok,
             Err(e) => State::Invalid(e.to_string()),

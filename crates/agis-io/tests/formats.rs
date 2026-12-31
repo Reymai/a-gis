@@ -640,8 +640,8 @@ fn coarse_rounding_that_breaks_polygons_is_reported() {
 /// The default rounding used to write such a polygon as an invalid one, without a word.
 #[test]
 fn default_rounding_keeps_valid_polygons_valid() {
-    use agis_core::geo_types::polygon;
-    use geo::Validation;
+    use agis_core::geo_types::{Coord, polygon};
+    use geo::{MapCoords, Validation};
     // An hourglass with a neck of 0.03 mm, which 4 decimals close.
     let (x, y) = (500_000.0, 300_000.0);
     let neck = polygon![
@@ -678,6 +678,68 @@ fn default_rounding_keeps_valid_polygons_valid() {
         // Every feature gets the same number of decimals.
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("299998.76543"), "{text}");
+    }
+    // The same in degrees, in parts of a multipolygon and a collection, and a neck that takes
+    // more than one more decimal.
+    let small = |p: &agis_core::geo_types::Polygon<f64>| {
+        p.map_coords(|c| Coord {
+            x: 24.0 + (c.x - x) * 1e-5,
+            y: 56.0 + (c.y - y) * 1e-5,
+        })
+    };
+    let narrow = polygon![
+        (x: x, y: y), (x: x + 10.0, y: y), (x: x + 5.0000003, y: y + 5.0),
+        (x: x + 10.0, y: y + 10.0), (x: x, y: y + 10.0), (x: x + 5.0, y: y + 5.0)
+    ];
+    let far = square.map_coords(|c| Coord {
+        x: c.x + 100.0,
+        y: c.y,
+    });
+    let multi = Geometry::from(geo::MultiPolygon(vec![far, narrow.clone()]));
+    let collection = Geometry::GeometryCollection(geo::GeometryCollection(vec![narrow.into()]));
+    // Next to longitude 0 numbers are finer than any rounding: written as they are.
+    let zero = polygon![
+        (x: 0.0, y: 1.0), (x: 1e-3, y: 1.0), (x: 2e-17, y: 1.5),
+        (x: 1e-3, y: 2.0), (x: 0.0, y: 2.0), (x: 1e-17, y: 1.5)
+    ];
+    assert!(zero.is_valid());
+    for (name, crs, g, decimals) in [
+        (
+            "degrees",
+            Crs::WGS84,
+            small(&neck).into(),
+            "10 decimals instead of 9",
+        ),
+        (
+            "zero",
+            Crs::WGS84,
+            zero.into(),
+            "are not rounded to 9 decimals",
+        ),
+        ("multi", Crs::LKS92, multi, "7 decimals instead of 4"),
+        (
+            "collection",
+            Crs::LKS92,
+            collection,
+            "7 decimals instead of 4",
+        ),
+    ] {
+        let mut one = layer(vec![]);
+        one.crs = Some(crs);
+        one.features = vec![Feature {
+            geometry: Some(g),
+            properties: Default::default(),
+        }];
+        let file = dir.path().join(format!("{name}.geojson"));
+        let done = agis_io::export_with(&one, &file, &ExportOptions::default()).unwrap();
+        assert!(
+            done.warnings.iter().any(|w| w.contains(decimals)),
+            "{name}: {:?}",
+            done.warnings
+        );
+        for f in agis_io::open(&file).unwrap().features {
+            assert!(f.geometry.unwrap().is_valid(), "{name}");
+        }
     }
     // Nothing breaks: 4 decimals, no warning.
     let file = dir.path().join("s.geojson");

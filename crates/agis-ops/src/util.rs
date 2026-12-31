@@ -322,11 +322,11 @@ pub(crate) fn polygons_of(layer: &Layer, role: &str) -> Result<Vec<(usize, Multi
 /// repaired, as `ST_MakeValid` would: overlays on invalid input can silently lose parts, so
 /// they are fixed first, with a warning. Borrowed as it is when everything is valid.
 pub(crate) fn repaired<'a>(layer: &'a Layer, warnings: &mut Vec<String>) -> Cow<'a, Layer> {
-    use geo::{MakeValid, Validation};
+    use geo::MakeValid;
     let bad: Vec<usize> = crate::par::map_slow(&layer.features, |f| {
         f.geometry
             .as_ref()
-            .is_some_and(|g| is_polygonal(g) && !g.is_valid())
+            .is_some_and(|g| is_polygonal(g) && !agis_io::valid::is_valid(g))
     })
     .into_iter()
     .enumerate()
