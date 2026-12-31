@@ -785,14 +785,16 @@ impl Mover {
 
     /// [`Mover::apply`] for a vertex of feature `i`, with an error that names it.
     fn vertex(&self, i: usize, c: Coord<f64>) -> Result<Coord<f64>> {
-        self.apply(c).map_err(|why| Error::Reproject {
-            from: self.from.epsg,
-            to: self.to.epsg,
-            message: format!(
-                "feature {i}, vertex ({}, {}): {why}; check that the layer's CRS ({}) is right",
-                c.x, c.y, self.from
-            ),
-        })
+        self.apply(c)
+            .map(geom::positive_zero)
+            .map_err(|why| Error::Reproject {
+                from: self.from.epsg,
+                to: self.to.epsg,
+                message: format!(
+                    "feature {i}, vertex ({}, {}): {why}; check that the layer's CRS ({}) is right",
+                    c.x, c.y, self.from
+                ),
+            })
     }
 }
 

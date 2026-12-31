@@ -16,6 +16,7 @@ impl Session {
 
     /// Adds a layer and returns its id. The id is the layer's own id made safe
     /// (`[a-z0-9_]`), with `_2`, `_3`, … appended when it is taken.
+    /// Coordinates of `-0.0` become `0.0`.
     pub fn insert(&mut self, mut layer: Layer) -> String {
         let base = sanitize_id(&layer.id);
         let mut id = base.clone();
@@ -25,6 +26,13 @@ impl Session {
             n += 1;
         }
         layer.id = id.clone();
+        for g in layer
+            .features
+            .iter_mut()
+            .filter_map(|f| f.geometry.as_mut())
+        {
+            crate::geom::drop_negative_zeros(g);
+        }
         self.layers.insert(id.clone(), layer);
         id
     }

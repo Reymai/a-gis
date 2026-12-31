@@ -223,6 +223,13 @@ pub fn open_with(path: &Path, opts: &OpenOptions) -> Result<Opened> {
     if let Some(id) = &opts.layer_id {
         layer.id = id.clone();
     }
+    for g in layer
+        .features
+        .iter_mut()
+        .filter_map(|f| f.geometry.as_mut())
+    {
+        geom::drop_negative_zeros(g);
+    }
 
     let bbox = layer.bbox();
     layer.crs = match (opts.crs, declared) {
