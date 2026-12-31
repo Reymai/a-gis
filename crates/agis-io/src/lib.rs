@@ -301,7 +301,8 @@ pub struct ExportOptions {
     pub crs: Option<Crs>,
     /// Decimals of coordinates in GeoJSON and CSV. By default 9 in degrees (about 0.1 mm)
     /// and 4 in projected units (0.1 mm in metres), which also makes the output the same on
-    /// every platform. Shapefiles keep full precision.
+    /// every platform; more when that would make a valid polygon invalid. Shapefiles keep full
+    /// precision.
     pub precision: Option<u32>,
     pub policy: WritePolicy,
 }
@@ -422,7 +423,7 @@ fn encode(
         Some(c) => Some(crs::is_geographic(c)?),
         None => None,
     };
-    let precision = match opts.precision {
+    let mut precision = match opts.precision {
         Some(p) if p > format_geojson::MAX_PRECISION => {
             warnings.push(format!(
                 "precision {p} is more than a 64-bit number holds; using {}",
@@ -445,10 +446,33 @@ fn encode(
              interchange"
         ));
     }
-    if let Some(p) = opts.precision
+    // A Shapefile holds the coordinates as they are.
+    if let Some(p) = precision
         && format != Format::Shapefile
     {
-        warnings.extend(rounding_warning(layer, p));
+        let broken = broken_by_rounding(layer, p);
+        if !broken.is_empty() {
+            let which = listed(&broken);
+            if opts.precision.is_some() {
+                warnings.push(format!(
+                    "rounding to {p} decimals makes {} valid polygon(s) invalid (features \
+                     {which}); use a higher precision, or leave it out for the default",
+                    broken.len(),
+                ));
+            } else {
+                // The whole layer gets more decimals, so that shared borders stay the same.
+                let enough = (p + 1..format_geojson::MAX_PRECISION)
+                    .find(|p| broken_by_rounding(layer, *p).is_empty())
+                    .unwrap_or(format_geojson::MAX_PRECISION);
+                warnings.push(format!(
+                    "coordinates have {enough} decimals instead of {p}: with {p}, {} valid \
+                     polygon(s) would become invalid (features {which}). Very narrow gaps or \
+                     spikes cause this",
+                    broken.len(),
+                ));
+                precision = Some(enough);
+            }
+        }
     }
     let mut stale = vec![];
     let files: Vec<(PathBuf, Vec<u8>)> = match format {
@@ -527,13 +551,12 @@ fn encode(
     Ok((exported, files, stale))
 }
 
-/// Rounding coordinates to few decimals moves vertices, and can make valid polygons cross
-/// themselves; says how many when a `precision` was given.
-fn rounding_warning(layer: &Layer, precision: u32) -> Option<String> {
+/// The valid polygons that rounding to `precision` decimals would make invalid: it moves vertices,
+/// and can put two of them in one place or an edge across another.
+fn broken_by_rounding(layer: &Layer, precision: u32) -> Vec<usize> {
     use agis_core::geo_types::Geometry as G;
     use geo::Validation;
-    let p = precision.min(format_geojson::MAX_PRECISION);
-    let broken: Vec<usize> = layer
+    layer
         .features
         .iter()
         .enumerate()
@@ -547,32 +570,23 @@ fn rounding_warning(layer: &Layer, precision: u32) -> Option<String> {
             let mut rounded = g.clone();
             geom::try_map_coords(&mut rounded, &mut |c| {
                 let (x, y) = (
-                    format_geojson::round(c.x, Some(p)),
-                    format_geojson::round(c.y, Some(p)),
+                    format_geojson::round(c.x, Some(precision)),
+                    format_geojson::round(c.y, Some(precision)),
                 );
                 moved |= x != c.x || y != c.y;
                 (c.x, c.y) = (x, y);
                 Ok::<_, std::convert::Infallible>(())
             })
             .ok()?;
-            if !moved {
-                return None;
-            }
-            // Only polygons that were valid and are not any more (two validity checks, when a
-            // `precision` is given and moves vertices).
-            (!rounded.is_valid() && g.is_valid()).then_some(i)
+            (moved && !rounded.is_valid() && g.is_valid()).then_some(i)
         })
-        .collect();
-    (!broken.is_empty()).then(|| {
-        let first: Vec<String> = broken.iter().take(5).map(usize::to_string).collect();
-        format!(
-            "rounding to {p} decimals makes {} valid polygon(s) invalid (features {}{}); use \
-             a higher precision, or leave it out for the default",
-            broken.len(),
-            first.join(", "),
-            if broken.len() > 5 { ", …" } else { "" }
-        )
-    })
+        .collect()
+}
+
+/// The first few indices, for a message.
+fn listed(indices: &[usize]) -> String {
+    let first: Vec<String> = indices.iter().take(5).map(usize::to_string).collect();
+    first.join(", ") + if indices.len() > 5 { ", …" } else { "" }
 }
 
 fn crs_value(layer: &Layer) -> (Value, Vec<String>) {

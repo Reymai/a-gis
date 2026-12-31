@@ -637,6 +637,65 @@ fn coarse_rounding_that_breaks_polygons_is_reported() {
     assert!(!done.warnings.iter().any(|w| w.contains("decimals")));
 }
 
+/// The default rounding used to write such a polygon as an invalid one, without a word.
+#[test]
+fn default_rounding_keeps_valid_polygons_valid() {
+    use agis_core::geo_types::polygon;
+    use geo::Validation;
+    // An hourglass with a neck of 0.03 mm, which 4 decimals close.
+    let (x, y) = (500_000.0, 300_000.0);
+    let neck = polygon![
+        (x: x, y: y), (x: x + 10.0, y: y), (x: x + 5.00003, y: y + 5.0),
+        (x: x + 10.0, y: y + 10.0), (x: x, y: y + 10.0), (x: x + 5.0, y: y + 5.0)
+    ];
+    let square = polygon![(x: x, y: y), (x: x, y: y - 1.23456789), (x: x + 9.0, y: y)];
+    let layer = |polygons: Vec<agis_core::geo_types::Polygon<f64>>| Layer {
+        id: "n".into(),
+        crs: Some(Crs::LKS92),
+        features: polygons
+            .into_iter()
+            .map(|p| Feature {
+                geometry: Some(p.into()),
+                properties: Default::default(),
+            })
+            .collect(),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["n.geojson", "n.csv"] {
+        let file = dir.path().join(name);
+        let both = layer(vec![square.clone(), neck.clone()]);
+        let done = agis_io::export_with(&both, &file, &ExportOptions::default()).unwrap();
+        assert!(
+            done.warnings
+                .iter()
+                .any(|w| w.contains("5 decimals instead of 4") && w.contains("features 1")),
+            "{name}: {:?}",
+            done.warnings
+        );
+        for f in agis_io::open(&file).unwrap().features {
+            assert!(f.geometry.unwrap().is_valid(), "{name}");
+        }
+        // Every feature gets the same number of decimals.
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("299998.76543"), "{text}");
+    }
+    // Nothing breaks: 4 decimals, no warning.
+    let file = dir.path().join("s.geojson");
+    let done = agis_io::export_with(&layer(vec![square]), &file, &ExportOptions::default());
+    assert!(
+        !done
+            .unwrap()
+            .warnings
+            .iter()
+            .any(|w| w.contains("decimals"))
+    );
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("299998.7654]")
+    );
+}
+
 #[test]
 fn shapefile_says_which_polygon_parts_it_leaves_out() {
     use agis_core::geo_types::{MultiPolygon, Polygon, polygon};
