@@ -2,7 +2,7 @@
 
 use super::{Ctx, OneOrMany};
 use crate::expr::Expr;
-use crate::index::{Index, Pos, PreparedArea, envelope};
+use crate::index::{Index, Pos, PreparedArea, envelope, overlap_warning};
 use crate::par;
 use crate::util::{FieldMerge, align, check_fields, field_names, invalid, layer_like};
 use agis_core::geo_types::Geometry;
@@ -614,6 +614,7 @@ fn aggregate_zones(
             .map(|e| e.idx)
             .collect()
     });
+    ctx.warnings.extend(overlap_warning(&prepared, &zones.id));
     let mut accs = vec![vec![Acc::default(); plan.len()]; zones.features.len()];
     let mut outside = 0;
     for (f, zs) in source.features.iter().zip(&hits) {
