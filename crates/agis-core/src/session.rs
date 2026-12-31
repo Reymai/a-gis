@@ -16,6 +16,7 @@ impl Session {
 
     /// Adds a layer and returns its id. The id is the layer's own id made safe
     /// (`[a-z0-9_]`), with `_2`, `_3`, … appended when it is taken.
+    /// Coordinates of `-0.0` become `0.0`.
     pub fn insert(&mut self, mut layer: Layer) -> String {
         let base = sanitize_id(&layer.id);
         let mut id = base.clone();
@@ -25,6 +26,7 @@ impl Session {
             n += 1;
         }
         layer.id = id.clone();
+        layer.drop_negative_zeros();
         self.layers.insert(id.clone(), layer);
         id
     }
@@ -119,5 +121,20 @@ mod tests {
         s.insert(layer("roads"));
         let err = s.get("x").unwrap_err().to_string();
         assert!(err.contains("roads"), "{err}");
+    }
+
+    #[test]
+    fn negative_zeros_do_not_enter() {
+        let mut s = Session::new();
+        let mut l = layer("p");
+        l.features.push(crate::Feature {
+            geometry: Some(geo_types::Point::new(-0., -0.).into()),
+            properties: Default::default(),
+        });
+        let id = s.insert(l);
+        let Some(geo_types::Geometry::Point(p)) = s.get(&id).unwrap().features[0].geometry else {
+            panic!("not a point");
+        };
+        assert!(p.x().is_sign_positive() && p.y().is_sign_positive());
     }
 }

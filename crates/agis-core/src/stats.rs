@@ -253,6 +253,13 @@ fn short_value(v: &Value) -> Value {
 }
 
 impl Layer {
+    /// [`crate::geom::drop_negative_zeros`] for every feature.
+    pub fn drop_negative_zeros(&mut self) {
+        for g in self.features.iter_mut().filter_map(|f| f.geometry.as_mut()) {
+            crate::geom::drop_negative_zeros(g);
+        }
+    }
+
     /// Field names in the order they first appear, with their types over all features.
     pub fn fields(&self) -> Vec<FieldInfo> {
         let mut order: Vec<String> = Vec::new();

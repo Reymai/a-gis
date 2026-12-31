@@ -92,6 +92,24 @@ pub fn try_map_coords<E>(
     }
 }
 
+/// Turns every `-0.0` into `0.0`. They are the same place, but `geo`'s `relate` sorts them apart:
+/// it can panic or answer differently for (a, b) and (b, a).
+pub fn drop_negative_zeros(g: &mut Geometry<f64>) {
+    let Ok(()) = try_map_coords(g, &mut |c| {
+        *c = positive_zero(*c);
+        Ok::<_, std::convert::Infallible>(())
+    });
+}
+
+/// The same place without `-0.0`.
+pub fn positive_zero(c: Coord<f64>) -> Coord<f64> {
+    // -0.0 + 0.0 is 0.0; nothing else changes.
+    Coord {
+        x: c.x + 0.0,
+        y: c.y + 0.0,
+    }
+}
+
 /// Number of vertices, closing vertices included.
 pub fn vertex_count(g: &Geometry<f64>) -> usize {
     let mut n = 0;
@@ -131,6 +149,17 @@ mod tests {
         assert_eq!(vertex_count(&p), 4);
         assert_eq!(bbox([&p]), Some([0., 0., 2., 3.]));
         assert_eq!(bbox(std::iter::empty()), None);
+    }
+
+    #[test]
+    fn no_negative_zeros() {
+        let mut g = Geometry::Polygon(polygon![(x: -0., y: 1.), (x: -2., y: -0.), (x: 2., y: 3.)]);
+        drop_negative_zeros(&mut g);
+        for_each_coord(&g, &mut |c| {
+            assert!(!(c.x == 0. && c.x.is_sign_negative()));
+            assert!(!(c.y == 0. && c.y.is_sign_negative()));
+        });
+        assert_eq!(bbox([&g]), Some([-2., 0., 2., 3.]));
     }
 
     #[test]

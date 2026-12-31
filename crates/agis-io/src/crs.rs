@@ -780,7 +780,7 @@ impl Mover {
         if !x.is_finite() || !y.is_finite() {
             return Err("the result is not a finite number".into());
         }
-        Ok(Coord { x, y })
+        Ok(geom::positive_zero(Coord { x, y }))
     }
 
     /// [`Mover::apply`] for a vertex of feature `i`, with an error that names it.
