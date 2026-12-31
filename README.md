@@ -33,6 +33,9 @@ as an MCP server and a command line. No QGIS, GDAL or Python needed.
 > | Mangaļsala | 8.3 km² | 100% |
 > | Spilve | 8.2 km² | 85% |
 > | Buļļi | 7.3 km² | 100% |
+>
+> **These five are not necessarily good places for a supermarket.** Ranking by area favours large, thinly
+> populated neighbourhoods.
 
 Claude Code answered this with A-GIS as its only GIS tool. The question and the answer are shortened; the map
 is as the agent drew it. The areas match QGIS on the same data.

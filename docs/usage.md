@@ -32,8 +32,8 @@ agis export points.csv --x E --y N --source-crs 3059 -o points.shp
 Every command prints one JSON document. `open` and `inspect` never print the layer itself, only a
 summary; `inspect --rows N` reads the values of up to 200 rows. The MCP server also keeps every answer
 under about 2 000 tokens.
-Warnings say when a CRS was assumed, when a datum shift
-is a rough one, when coordinates look swapped or are 0,0 placeholders, or when field names were
+Warnings say when a CRS was assumed, when some datum
+shifts are rough (`transformation` tells for each one), when coordinates look swapped or are 0,0 placeholders, or when field names were
 shortened for a Shapefile. Every reprojection (`reproject`, `export` with a CRS, and steps that
 bring a second layer into the CRS of the first, under `aligned`) reports its `transformation`:
 the method and its accuracy in metres, or null when unknown. Errors say how to fix them.
