@@ -4,7 +4,7 @@ Changes that users will notice. The format follows [Keep a Changelog](https://ke
 and versions follow [Semantic Versioning](https://semver.org). Before 1.0, a minor version may change commands,
 tools and output.
 
-## 0.1.0
+## 0.1.0 - 2026-12-31
 
 The first release.
 
