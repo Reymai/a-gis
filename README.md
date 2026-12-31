@@ -44,8 +44,8 @@ is as the agent drew it. The areas match QGIS on the same data.
 
 - **Made for agents.** Six tools, short JSON answers (about 2,000 tokens at most) and errors that say how
   to fix them. The agent gets the map as an image, so it can look at its own result.
-- **Says what it assumed.** A guessed coordinate system, swapped coordinates, invalid polygons or an
-  approximate datum shift come back as warnings, not as silently wrong numbers.
+- **Says what it assumed.** A guessed coordinate system, swapped coordinates or invalid polygons come back
+  as warnings, not as silently wrong numbers. Every reprojection states its method and accuracy.
 - **Checked against QGIS and GDAL.** The test suite compares results with
   [references](testdata/README.md#references) made by both.
 - **Repeatable.** An analysis is a JSON pipeline that you can save, review and run again.
@@ -140,7 +140,7 @@ agis render testdata/riga/apkaimes_lks92.zip top5.geojson -o map.png \
   --title "More than 1 km from a supermarket"
 ```
 
-`agis ops` lists the operations, and `agis ops buffer` explains one with an example. The
+Add `--overwrite` to run them again. `agis ops` lists the operations, and `agis ops buffer` explains one with an example. The
 [usage guide](docs/usage.md) covers the other commands, coordinate systems, distances and formats.
 
 ## What it can do
@@ -171,7 +171,7 @@ what went wrong.
 ## Limits
 
 - No rasters, GeoPackage or PostGIS yet, and no basemap under the maps.
-- Grid-based datum shifts are not included. Where one is needed, A-GIS uses an approximate shift and says so.
+- Grid-based datum shifts are not included. Where one is needed, A-GIS states the lower accuracy or refuses.
 - The whole layer is held in memory.
 
 What comes next is in the [roadmap](https://github.com/Reymai/a-gis/issues/16).
@@ -180,10 +180,11 @@ What comes next is in the [roadmap](https://github.com/Reymai/a-gis/issues/16).
 
 Bug reports with a small file that shows the problem help most.
 [Open an issue](https://github.com/Reymai/a-gis/issues/new/choose), or read [CONTRIBUTING.md](CONTRIBUTING.md)
-to build and test A-GIS. Report security problems [in private](SECURITY.md).
+to build and test A-GIS. Report security problems [in private](SECURITY.md). Everyone here follows the
+[code of conduct](CODE_OF_CONDUCT.md).
 
 A-GIS is written by Raimonds Makars together with Claude (Anthropic): Claude drafts most code, tests and
-documents, and a human reviews them. Commits say so with a `Co-Authored-By` line.
+documents, and a human decides what is merged. Commits say so with a `Co-Authored-By` line.
 
 ## Licence
 

@@ -22,7 +22,7 @@ speed of the spatial join, the size of the binary and the licences of dependenci
 
 ## Where things are
 
-The crate table is in [README.md](README.md#layout). Beyond it:
+The crate table is in [CONTRIBUTING.md](CONTRIBUTING.md#where-things-are). Beyond it:
 
 - `agis-io/src/crs.rs`: EPSG codes, reprojection, datum warnings, coordinate range checks.
 - `agis-ops/src/util.rs`: the CRS checks every operation shares (`on_ellipsoid`,
@@ -73,8 +73,9 @@ The crate table is in [README.md](README.md#layout). Beyond it:
 2. Add it to `OPS` and `CATALOG` in `agis-ops/src/lib.rs`, in the same order. The catalogue is the
    documentation agents read (`agis ops`), and a test runs every example in it.
 3. Test it in `tests/pipeline.rs`, and against a GDAL or QGIS result in `tests/reference.rs`.
-4. Update the number of operations in `README.md` and in three tests: `tests/reference.rs` and
-   `tests/pipeline.rs` of `agis-ops`, and `tests/cli.rs` of `agis-cli`.
+4. Add it to the table "What it can do" in `README.md`, and update the number of operations
+   in three tests: `tests/reference.rs` and `tests/pipeline.rs` of `agis-ops`, and `tests/cli.rs` of
+   `agis-cli`.
 
 ## Snapshots and references
 
