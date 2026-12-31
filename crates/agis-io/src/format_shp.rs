@@ -19,16 +19,20 @@ pub(crate) struct Read {
 }
 
 /// Reads the parts of a Shapefile that sit next to `shp` on disk.
-pub(crate) fn parts_from_disk(shp: &Path, limits: ReadLimits) -> Result<ShapefileParts> {
+pub(crate) fn parts_from_disk(
+    shp: &Path,
+    limits: ReadLimits,
+    allowed_dir: Option<&Path>,
+) -> Result<ShapefileParts> {
     // One budget for the .shp and its sidecars together.
     let mut budget = limits.max_bytes;
-    let shp_bytes = read_capped(shp, &mut budget, limits)?;
+    let shp_bytes = read_capped(shp, &mut budget, limits, allowed_dir)?;
     let mut read = |ext: &str| -> Result<Option<Vec<u8>>> {
         // Sidecar extensions may be lower or upper case.
         for e in [ext.to_string(), ext.to_ascii_uppercase()] {
             let p = shp.with_extension(&e);
             if p.is_file() {
-                return read_capped(&p, &mut budget, limits).map(Some);
+                return read_capped(&p, &mut budget, limits, allowed_dir).map(Some);
             }
         }
         Ok(None)

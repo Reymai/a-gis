@@ -5,8 +5,8 @@ example: "Which of these addresses are in each delivery zone? Make a map."
 
 ## Install
 
-**Not yet:** the npm packages it needs are not published. Until then, build the server from source:
-see [With Claude Code](https://github.com/Reymai/a-gis#with-claude-code).
+**Not yet:** the npm packages it needs are not published. Until then, use the binary from the
+releases: see [Install](https://github.com/Reymai/a-gis#install).
 
 ```
 /plugin install a-gis --marketplace Reymai/a-gis

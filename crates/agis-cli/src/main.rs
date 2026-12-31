@@ -176,6 +176,7 @@ fn open(input: &Input) -> agis_core::Result<agis_io::Opened> {
             max_bytes: input.max_mb.saturating_mul(1 << 20),
             ..Default::default()
         },
+        allowed_dir: None,
     };
     agis_io::open_with(&input.path, &opts)
 }

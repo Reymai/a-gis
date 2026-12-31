@@ -38,9 +38,42 @@ impl Default for ReadLimits {
 /// How to raise the size limit, for error messages.
 const RAISE: &str = "raise `max_bytes` (CLI: --max-mb) if the data is meant to be this large";
 
+/// Opens a file to read. With `allowed_dir`, only when it really is inside that directory:
+/// symbolic links are followed first, and the file they lead to is the one opened.
+fn open_to_read(path: &Path, allowed_dir: Option<&Path>) -> Result<std::fs::File> {
+    let read_err = |e: std::io::Error| Error::Read {
+        path: path.display().to_string(),
+        message: e.to_string(),
+    };
+    let Some(dir) = allowed_dir else {
+        return std::fs::File::open(path).map_err(read_err);
+    };
+    let allowed = dir.canonicalize().map_err(|e| {
+        Error::Refused(format!(
+            "the allowed directory `{}` is not readable: {e}",
+            dir.display()
+        ))
+    })?;
+    let real = path.canonicalize().map_err(read_err)?;
+    if !real.starts_with(&allowed) {
+        return Err(Error::Refused(format!(
+            "`{}` leads outside the allowed directory `{}`, so the dataset is not read; put a \
+             copy of the file there instead of the symbolic link, or remove the link",
+            path.display(),
+            dir.display()
+        )));
+    }
+    std::fs::File::open(&real).map_err(read_err)
+}
+
 /// Reads a plain file within `budget` bytes, which it decreases. Never reads more than one
 /// byte past the budget, whatever the file claims to be (`/dev/zero` included).
-pub(crate) fn read_capped(path: &Path, budget: &mut u64, limits: ReadLimits) -> Result<Vec<u8>> {
+pub(crate) fn read_capped(
+    path: &Path,
+    budget: &mut u64,
+    limits: ReadLimits,
+    allowed_dir: Option<&Path>,
+) -> Result<Vec<u8>> {
     let read_err = |e: std::io::Error| Error::Read {
         path: path.display().to_string(),
         message: e.to_string(),
@@ -52,7 +85,7 @@ pub(crate) fn read_capped(path: &Path, budget: &mut u64, limits: ReadLimits) -> 
             limits.max_bytes
         ))
     };
-    let file = std::fs::File::open(path).map_err(read_err)?;
+    let file = open_to_read(path, allowed_dir)?;
     if file.metadata().map_err(read_err)?.len() > *budget {
         return Err(too_big());
     }
@@ -100,11 +133,9 @@ pub(crate) fn read_shapefile(
     path: &Path,
     inner: Option<&str>,
     limits: ReadLimits,
+    allowed_dir: Option<&Path>,
 ) -> Result<ShapefileParts> {
-    let file = std::fs::File::open(path).map_err(|e| Error::Read {
-        path: path.display().to_string(),
-        message: e.to_string(),
-    })?;
+    let file = open_to_read(path, allowed_dir)?;
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|e| Error::Read {
         path: path.display().to_string(),
         message: format!("not a readable zip archive ({e})"),
@@ -299,7 +330,7 @@ mod tests {
             ..Default::default()
         };
         let mut budget = limits.max_bytes;
-        let err = read_capped(std::path::Path::new("/dev/zero"), &mut budget, limits)
+        let err = read_capped(std::path::Path::new("/dev/zero"), &mut budget, limits, None)
             .unwrap_err()
             .to_string();
         assert!(err.contains("larger than the limit"), "{err}");

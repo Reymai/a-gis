@@ -83,6 +83,9 @@ pub struct OpenOptions {
     pub encoding: Option<String>,
     /// Size limits for files and archives (issue #3).
     pub limits: ReadLimits,
+    /// Read only files inside this directory, after following symbolic links. It holds for
+    /// every file of the dataset, such as the `.dbf` and `.prj` next to a `.shp`.
+    pub allowed_dir: Option<PathBuf>,
 }
 
 /// A layer read from a file, with what the agent should know about how it was read.
@@ -108,7 +111,7 @@ fn has_sibling(path: &Path, ext: &str) -> bool {
 
 /// The CRS in a `.prj` next to a CSV, as A-GIS and GDAL write it; not when the `.prj` belongs
 /// to a Shapefile of the same name.
-fn csv_prj(path: &Path, limits: ReadLimits, warnings: &mut Vec<String>) -> Result<Option<Crs>> {
+fn csv_prj(path: &Path, opts: &OpenOptions, warnings: &mut Vec<String>) -> Result<Option<Crs>> {
     let prj = path.with_extension("prj");
     if !prj.is_file() {
         return Ok(None);
@@ -120,7 +123,7 @@ fn csv_prj(path: &Path, limits: ReadLimits, warnings: &mut Vec<String>) -> Resul
         ));
         return Ok(None);
     }
-    let wkt = String::from_utf8_lossy(&read_file(&prj, limits)?).into_owned();
+    let wkt = String::from_utf8_lossy(&read_file(&prj, opts)?).into_owned();
     let crs = crs::from_prj(&wkt);
     if crs.is_none() {
         warnings.push(format!(
@@ -181,8 +184,9 @@ fn stem(path: &Path) -> String {
         .to_string()
 }
 
-fn read_file(path: &Path, limits: ReadLimits) -> Result<Vec<u8>> {
-    archive::read_capped(path, &mut limits.max_bytes.clone(), limits)
+fn read_file(path: &Path, opts: &OpenOptions) -> Result<Vec<u8>> {
+    let mut budget = opts.limits.max_bytes;
+    archive::read_capped(path, &mut budget, opts.limits, opts.allowed_dir.as_deref())
 }
 
 /// Reads a file into a layer, with options and warnings.
@@ -192,7 +196,7 @@ pub fn open_with(path: &Path, opts: &OpenOptions) -> Result<Opened> {
     // without a warning (GeoJSON by definition, CSV with lon/lat columns).
     let (mut layer, format, declared, wgs84_by_default, has_geometry) = match locate(path)? {
         Source::File(p, Format::GeoJson) => {
-            let text = String::from_utf8(read_file(&p, opts.limits)?).map_err(|_| Error::Read {
+            let text = String::from_utf8(read_file(&p, opts)?).map_err(|_| Error::Read {
                 path: p.display().to_string(),
                 message: "GeoJSON must be UTF-8 text".into(),
             })?;
@@ -202,19 +206,24 @@ pub fn open_with(path: &Path, opts: &OpenOptions) -> Result<Opened> {
             (r.layer, Format::GeoJson, r.declared_crs, true, has)
         }
         Source::File(p, Format::Csv) => {
-            let r = format_csv::read(&read_file(&p, opts.limits)?, &p, stem(&p), &opts.csv)?;
+            let r = format_csv::read(&read_file(&p, opts)?, &p, stem(&p), &opts.csv)?;
             warnings.extend(r.warnings);
-            let declared = csv_prj(&p, opts.limits, &mut warnings)?;
+            let declared = csv_prj(&p, opts, &mut warnings)?;
             (r.layer, Format::Csv, declared, r.lon_lat, r.has_geometry)
         }
         Source::File(p, Format::Shapefile) => {
-            let parts = format_shp::parts_from_disk(&p, opts.limits)?;
+            let parts = format_shp::parts_from_disk(&p, opts.limits, opts.allowed_dir.as_deref())?;
             let r = format_shp::read(parts, &p, opts.encoding.as_deref())?;
             warnings.extend(r.warnings);
             (r.layer, Format::Shapefile, r.declared_crs, false, true)
         }
         Source::Zip(zip, inner) => {
-            let parts = archive::read_shapefile(&zip, inner.as_deref(), opts.limits)?;
+            let parts = archive::read_shapefile(
+                &zip,
+                inner.as_deref(),
+                opts.limits,
+                opts.allowed_dir.as_deref(),
+            )?;
             let r = format_shp::read(parts, &zip, opts.encoding.as_deref())?;
             warnings.extend(r.warnings);
             (r.layer, Format::Shapefile, r.declared_crs, false, true)

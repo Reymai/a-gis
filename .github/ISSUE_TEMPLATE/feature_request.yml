@@ -1,0 +1,16 @@
+name: Something is missing
+description: An operation, a format, a map style or anything else
+labels: [enhancement]
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: What are you trying to do?
+      description: The task itself, with the kind of data you have. An example question to an agent is ideal.
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: How do you do it today?
+      description: The QGIS tool, GDAL command or SQL, if there is one.

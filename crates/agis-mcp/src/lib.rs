@@ -354,6 +354,8 @@ fn open_tool(s: &mut State, root: &Path, p: OpenParams, max_bytes: u64) -> ToolR
             max_bytes,
             ..Default::default()
         },
+        // `inside` checked the named file; this also covers the files next to it.
+        allowed_dir: Some(root.to_path_buf()),
     };
     let opened = agis_io::open_with(&path, &opts).map_err(err)?;
     if !s.opened.contains(&path) {
