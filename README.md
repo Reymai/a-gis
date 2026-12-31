@@ -4,8 +4,8 @@
 
 # A-GIS
 
-**A GIS engine for AI agents.** One small binary that reads geodata, runs spatial analysis and draws maps,<br>
-as an MCP server and a command line. No QGIS, GDAL or Python needed.
+**Agentic GIS: spatial analysis and maps for AI agents.**<br>
+An MCP server and a command line in one binary. It does not need QGIS, GDAL or Python.
 
 [![CI](https://github.com/Reymai/a-gis/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Reymai/a-gis/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Reymai/a-gis)](https://github.com/Reymai/a-gis/releases)
@@ -15,7 +15,7 @@ as an MCP server and a command line. No QGIS, GDAL or Python needed.
 
 </div>
 
-## Ask a question, get a map
+## Example
 
 > We are looking for a place to open a new supermarket in Riga. Find the parts of the city that are more
 > than 1 km from every existing supermarket, tell me which five neighbourhoods have the most such area,
