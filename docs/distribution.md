@@ -95,8 +95,8 @@ Publishing is done by a person, once the draft release is checked:
 
 1. Download the `a-gis-*.tgz` files from the release and publish **these files**, never a new pack
    of the sources, or the hashes in the lockfile will not match: first the five platform packages,
-   then `a-gis-cli-X.Y.Z.tgz`, each with `npm publish FILE.tgz --access public`. Publish from the
-   npm account `a-gis`, which owns the `@a-gis` scope. A pre-release version also needs `--tag next`.
+   then `a-gis-cli-X.Y.Z.tgz`, each with `npm publish FILE.tgz --access public`. Publish as a
+   member of the npm organisation `a-gis`, which owns the scope. A pre-release version also needs `--tag next`.
 2. Run `tools/pin_plugin.py plugin-package-lock.json` with that file of the release, delete the
    "not yet" notes in `README.md` and `plugin/README.md`, and merge the change. From then on `/plugin install a-gis --marketplace Reymai/a-gis` works.
 
