@@ -9,7 +9,7 @@ tools and output.
 The first release.
 
 - Reads and writes GeoJSON, CSV and Shapefiles, also reads zipped Shapefiles, and reprojects between EPSG
-  codes. Every reprojection states its method and accuracy.
+  codes. Every reprojection states its method, and its accuracy when known.
 - 22 spatial operations that run in repeatable JSON pipelines. Distances are in metres for layers in
   degrees too.
 - Maps in PNG and SVG, with a legend, labels and a scale bar.

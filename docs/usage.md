@@ -15,10 +15,10 @@ agis export testdata/riga/apkaimes_lks92.shp -o apkaimes.geojson --crs 4326
 agis ops                                            # the operations of `run`
 agis ops buffer                                     # one operation: parameters and an example
 agis run testdata/pipelines/s2_shop_candidates.json # a pipeline of operations
-agis render testdata/riga/apkaimes_lks92.zip testdata/riga/daugava_ne10m.geojson -o map.png \
+agis render testdata/riga/apkaimes_lks92.zip testdata/riga/daugava_ne10m.geojson -o riga.png \
   --style '{"label": "apkaime"}' --style '{"stroke": "#3a7bd5"}' \
   --extent 1 --title "Riga"                         # PNG and SVG, legend, scale bar
-agis mcp --root data/                               # the MCP server on stdin/stdout
+agis mcp --root testdata/riga                       # the MCP server on stdin/stdout
 ```
 
 For a CSV with its own column names and CRS:

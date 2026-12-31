@@ -45,7 +45,7 @@ is as the agent drew it. The areas match QGIS on the same data.
 - **Made for agents.** Six tools, short JSON answers (about 2,000 tokens at most) and errors that say how
   to fix them. The agent gets the map as an image, so it can look at its own result.
 - **Says what it assumed.** A guessed coordinate system, swapped coordinates or invalid polygons come back
-  as warnings, not as silently wrong numbers. Every reprojection states its method and accuracy.
+  as warnings, not as silently wrong numbers. Every reprojection states its method, and its accuracy when known.
 - **Checked against QGIS and GDAL.** The test suite compares results with
   [references](testdata/README.md#references) made by both.
 - **Repeatable.** An analysis is a JSON pipeline that you can save, review and run again.
@@ -148,7 +148,7 @@ Add `--overwrite` to run them again. `agis ops` lists the operations, and `agis 
 | | |
 |---|---|
 | **Read and write** | GeoJSON, CSV (coordinates or WKT), Shapefile; also reads zipped Shapefiles |
-| **Coordinate systems** | Reprojection between EPSG codes, with the method and its accuracy in every answer |
+| **Coordinate systems** | Reprojection between EPSG codes, with the method, and the accuracy when known, in every answer |
 | **Overlay** | `intersect`, `difference`, `union`, `dissolve`, `clip` |
 | **Relate** | `spatial_join`, `nearest`, `distance`, `aggregate` |
 | **Geometry** | `buffer`, `centroid`, `simplify`, `convex_hull`, `area`, `length`, `reproject` |
@@ -171,7 +171,8 @@ what went wrong.
 ## Limits
 
 - No rasters, GeoPackage or PostGIS yet, and no basemap under the maps.
-- Grid-based datum shifts are not included. Where one is needed, A-GIS states the lower accuracy or refuses.
+- Grid-based datum shifts are not included. Where one is needed, A-GIS uses a rougher shift and names it, or refuses
+  (NAD27).
 - The whole layer is held in memory.
 
 What comes next is in the [roadmap](https://github.com/Reymai/a-gis/issues/16).
