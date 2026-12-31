@@ -8,7 +8,7 @@ use crate::mask::{Cover, Mask};
 use crate::par;
 use crate::util::{
     FieldMerge, align, as_multi_polygon, check_fields, from_multi_polygon, invalid, is_polygonal,
-    layer_like, polygons_of, repaired,
+    layer_like, polygons_of, repaired, require_finite,
 };
 use agis_core::geo_types::{Geometry, LineString, MultiLineString, MultiPoint, MultiPolygon};
 use agis_core::{Feature, Layer, Result};
@@ -92,25 +92,35 @@ pub(crate) fn clip_geom(
     }
 }
 
+/// A geometry that lies wholly inside a mask, in the form that cutting would give it: one part of
+/// a multi-geometry stands alone.
+fn whole(g: &Geometry<f64>) -> Option<Geometry<f64>> {
+    nonzero(match g {
+        Geometry::MultiPolygon(m) => from_multi_polygon(m.clone()),
+        Geometry::MultiLineString(m) => from_lines(m.clone()),
+        Geometry::MultiPoint(m) if m.0.len() == 1 => Some(Geometry::Point(m.0[0])),
+        g => Some(g.clone()),
+    })
+}
+
 /// The part of `g` inside the polygons of all features of `mask` together (or outside them,
 /// with `invert`).
 fn clip_by_all(g: &Geometry<f64>, mask: &Mask, invert: bool) -> Option<Geometry<f64>> {
     let mut near = vec![];
     for (_, cover) in mask.covers(g) {
         match cover {
-            Cover::Whole => {
-                return if invert {
-                    None
-                } else {
-                    nonzero(Some(g.clone()))
-                };
-            }
+            Cover::Whole => return if invert { None } else { whole(g) },
             Cover::Partly(m) => near.push(m),
         }
     }
     match near.as_slice() {
         [] => invert.then(|| g.clone()),
         [m] => clip_geom(g, m, invert),
+        // A point is asked about each polygon, so it needs no union. That is exact as well: a
+        // union rounds, and a point on a border could fall outside.
+        _ if matches!(g, Geometry::Point(_) | Geometry::MultiPoint(_)) => {
+            clip_geom(g, &near.into_iter().flatten().collect(), invert)
+        }
         _ => clip_geom(g, &union_all(&near), invert),
     }
 }
@@ -142,7 +152,7 @@ fn intersections(a: &Layer, b: &Layer, merge: &FieldMerge, ctx: &mut Ctx) -> Res
             .into_iter()
             .filter_map(|(i, cover)| {
                 let piece = match cover {
-                    Cover::Whole => nonzero(Some(g.clone())),
+                    Cover::Whole => whole(g),
                     Cover::Partly(m) => clip_geom(g, &m, false),
                 }?;
                 let mut properties = f.properties.clone();
@@ -162,6 +172,8 @@ fn intersections(a: &Layer, b: &Layer, merge: &FieldMerge, ctx: &mut Ctx) -> Res
 pub(crate) fn intersect(p: IntersectParams, ctx: &mut Ctx) -> Result<Layer> {
     let a = ctx.layer(&p.input)?;
     let b = align(a, ctx.layer(&p.overlay)?, ctx)?;
+    require_finite(a)?;
+    require_finite(&b)?;
     let a = repaired(a, &mut ctx.warnings);
     let b = repaired(&b, &mut ctx.warnings).into_owned();
     let a = a.as_ref();
@@ -203,6 +215,8 @@ fn differences(a: &Layer, b: &Layer) -> Result<(Vec<Feature>, usize)> {
 pub(crate) fn difference(p: DifferenceParams, ctx: &mut Ctx) -> Result<Layer> {
     let a = ctx.layer(&p.input)?;
     let b = align(a, ctx.layer(&p.overlay)?, ctx)?;
+    require_finite(a)?;
+    require_finite(&b)?;
     let a = repaired(a, &mut ctx.warnings);
     let b = repaired(&b, &mut ctx.warnings).into_owned();
     let a = a.as_ref();
@@ -227,6 +241,7 @@ pub(crate) struct UnionParams {
 
 pub(crate) fn union(p: UnionParams, ctx: &mut Ctx) -> Result<Layer> {
     let input = ctx.layer(&p.input)?;
+    require_finite(input)?;
     let a = repaired(input, &mut ctx.warnings);
     let a = a.as_ref();
     let Some(overlay) = &p.overlay else {
@@ -245,6 +260,7 @@ pub(crate) fn union(p: UnionParams, ctx: &mut Ctx) -> Result<Layer> {
         return Ok(layer_like(a, features));
     };
     let b = align(a, ctx.layer(overlay)?, ctx)?;
+    require_finite(&b)?;
     let b = repaired(&b, &mut ctx.warnings).into_owned();
     polygons_of(a, "input")?;
     let merge = FieldMerge::plan(a, &b, None, &[], &p.prefix, &mut ctx.warnings)?;
@@ -381,6 +397,8 @@ pub(crate) struct ClipParams {
 pub(crate) fn clip(p: ClipParams, ctx: &mut Ctx) -> Result<Layer> {
     let a = ctx.layer(&p.input)?;
     let mask = align(a, ctx.layer(&p.mask)?, ctx)?;
+    require_finite(a)?;
+    require_finite(&mask)?;
     let mask = repaired(&mask, &mut ctx.warnings).into_owned();
     let a = repaired(a, &mut ctx.warnings);
     let a = a.as_ref();

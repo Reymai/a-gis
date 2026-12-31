@@ -6,8 +6,8 @@
 
 use crate::index::envelope;
 use agis_core::geo_types::{Geometry, Line, MultiPolygon, Point, Polygon, Rect};
-use geo::Intersects;
 use geo::kernels::{Kernel, Orientation};
+use geo::{BoundingRect, Intersects};
 use rstar::primitives::Line as Edge;
 use rstar::{AABB, RTree, RTreeObject};
 
@@ -40,7 +40,8 @@ impl RTreeObject for Part {
 
 impl Part {
     fn new(feature: usize, number: usize, polygon: Polygon<f64>) -> Option<Self> {
-        let env = envelope(&Geometry::Polygon(polygon.clone()))?;
+        let r = polygon.bounding_rect()?;
+        let env = AABB::from_corners(r.min().into(), r.max().into());
         let edges: Vec<_> = lines(&polygon)
             .map(|l| Edge::new(l.start.into(), l.end.into()))
             .collect();
