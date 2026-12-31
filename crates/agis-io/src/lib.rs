@@ -223,6 +223,7 @@ pub fn open_with(path: &Path, opts: &OpenOptions) -> Result<Opened> {
     if let Some(id) = &opts.layer_id {
         layer.id = id.clone();
     }
+    layer.drop_negative_zeros();
 
     let bbox = layer.bbox();
     layer.crs = match (opts.crs, declared) {

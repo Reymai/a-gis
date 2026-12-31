@@ -637,6 +637,31 @@ fn coarse_rounding_that_breaks_polygons_is_reported() {
     assert!(!done.warnings.iter().any(|w| w.contains("decimals")));
 }
 
+/// `0.0` beside `-0.0` made the validity check panic (#62).
+#[test]
+fn negative_zeros_are_read_as_zeros() {
+    let dir = tempfile::tempdir().unwrap();
+    let geojson = dir.path().join("z.geojson");
+    std::fs::write(
+        &geojson,
+        r#"{"type":"Feature","properties":{},"geometry":{"type":"MultiPolygon","coordinates":[
+            [[[-0.0,1.0],[1.0,-1.0],[2.0,-2.0],[-0.0,1.0]]],
+            [[[0.0,-0.0],[2.0,-0.0],[-0.0,-0.0],[0.0,-0.0]]]]}}"#,
+    )
+    .unwrap();
+    let csv = dir.path().join("z.csv");
+    std::fs::write(
+        &csv,
+        "id,wkt\n1,\"MULTIPOLYGON(((-0.0 1,1 -1,2 -2,-0.0 1)),((0 -0.0,2 -0.0,-0.0 -0.0,0 -0.0)))\"\n",
+    )
+    .unwrap();
+    for file in [geojson, csv] {
+        let layer = agis_io::open(&file).unwrap();
+        // It has polygons without area, so it is invalid, not a panic.
+        assert_eq!(agis_io::geometry_check(&layer)["invalid"]["count"], 1);
+    }
+}
+
 /// The default rounding used to write such a polygon as an invalid one, without a word.
 #[test]
 fn default_rounding_keeps_valid_polygons_valid() {
