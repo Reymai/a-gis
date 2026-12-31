@@ -19,7 +19,7 @@
 //! made cannot restore the files they replaced; moves within a directory rarely fail.)
 
 use crate::ops::{self, Layers, Limits};
-use agis_core::{Error, Layer, Result, Session};
+use agis_core::{Error, FieldInfo, Layer, Result, Session};
 use agis_io::{CsvColumns, ExportOptions, Format, OpenOptions, ReadLimits, WritePolicy};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -27,6 +27,12 @@ use std::path::{Path, PathBuf};
 
 /// Most steps in one pipeline.
 pub const MAX_STEPS: usize = 100;
+/// `show` gives every row of a layer with at most this many, and otherwise the first
+/// [`SHOW_FIRST`].
+const SHOW_ALL: usize = 50;
+const SHOW_FIRST: usize = 20;
+/// A step's summary names the fields that came unchanged from `input` only up to this many.
+const MAX_REPEATED_FIELDS: usize = 12;
 /// Longest layer name.
 const MAX_NAME: usize = 64;
 
@@ -233,6 +239,65 @@ fn plan_output(name: &str, spec: &Value, files: &FileAccess) -> Result<OutputPla
     })
 }
 
+/// The fields of a step's `show`: a name or a list of names.
+fn show_fields(v: Value, n: usize) -> Result<Vec<String>> {
+    match serde_json::from_value::<ops::OneOrMany>(v.clone()).map(ops::OneOrMany::into_vec) {
+        Ok(fields) if !fields.is_empty() => Ok(fields),
+        _ => Err(invalid(format!(
+            "step {n}: `show` must be a field name or a list of them, whose values the answer \
+             then gives, e.g. [\"name\", \"area_m2\"]; got {v}"
+        ))),
+    }
+}
+
+/// Adds the values of `show` in the first rows of `layer` to the step's summary.
+fn add_rows(summary: &mut Map<String, Value>, layer: &Layer, show: &[String]) -> Result<()> {
+    crate::util::check_fields(layer, show, "show")?;
+    let total = layer.features.len();
+    let most = if total <= SHOW_ALL { total } else { SHOW_FIRST };
+    summary.insert("rows".into(), json!(layer.rows(show, 0, most)));
+    if total > most {
+        summary.insert("rows_not_shown".into(), Value::from(total - most));
+    }
+    Ok(())
+}
+
+/// The fields of a wide layer; `None` when a summary lists them all anyway.
+fn wide_fields(layer: &Layer) -> Option<Vec<FieldInfo>> {
+    let wide = |n: usize| n > MAX_REPEATED_FIELDS;
+    let first = layer.features.first()?;
+    // Counting the first feature is enough to leave narrow layers alone without reading them.
+    wide(first.properties.len()).then(|| layer.fields())
+}
+
+/// Leaves out of a step's summary the fields it took over from its wide `input`, whose names
+/// were given before: `fields` keeps the new ones, and `unchanged_fields` says so.
+fn leave_out_repeated_fields(summary: &mut Map<String, Value>, input: &str, had: &[FieldInfo]) {
+    let Some(Value::Array(fields)) = summary.get_mut("fields") else {
+        return;
+    };
+    let had: HashMap<&str, &str> = had.iter().map(|f| (f.name.as_str(), f.kind)).collect();
+    let input_kind = |f: &Value| f["name"].as_str().and_then(|n| had.get(n));
+    let kept = fields.iter().filter(|f| input_kind(f).is_some()).count();
+    if kept < had.len() {
+        return;
+    }
+    // A field that has another type now, such as only nulls after a filter, is still listed.
+    let same = |f: &Value| input_kind(f).is_some_and(|k| f["type"] == **k);
+    let all = fields.len();
+    fields.retain(|f| !same(f));
+    let left_out = all - fields.len();
+    if left_out > 0 {
+        summary.insert(
+            "unchanged_fields".into(),
+            Value::from(format!(
+                "{left_out} of the {} fields of `{input}`, not listed again",
+                had.len()
+            )),
+        );
+    }
+}
+
 /// Text of a panic payload.
 fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
     p.downcast_ref::<&str>()
@@ -330,6 +395,10 @@ fn run_steps(pipeline: &Value, session: &mut Session, opts: &RunOptions) -> Resu
             }
         };
         check_name(&name, &format!("step {n}: `as`"))?;
+        let show = match obj.remove("show") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(show_fields(v, n)?),
+        };
         if planned.contains(&name) {
             return Err(invalid(format!(
                 "step {n}: the name `{name}` is already used in this pipeline; give the step \
@@ -337,7 +406,7 @@ fn run_steps(pipeline: &Value, session: &mut Session, opts: &RunOptions) -> Resu
             )));
         }
         planned.push(name.clone());
-        parsed.push((n, op, name, obj));
+        parsed.push((n, op, name, show, obj));
     }
     let mut out_plans = vec![];
     for (name, spec) in &outputs {
@@ -431,13 +500,26 @@ fn run_steps(pipeline: &Value, session: &mut Session, opts: &RunOptions) -> Resu
         let id = session.insert(opened.layer);
         names.insert(name.clone(), id);
     }
-    for (n, op, name, params) in parsed {
-        let result = {
+    for (n, op, name, show, params) in parsed {
+        let failed = |e: Error| Error::Step {
+            step: n,
+            op: op.clone(),
+            source: Box::new(e),
+        };
+        let input = params
+            .get("input")
+            .and_then(Value::as_str)
+            .map(String::from);
+        let (result, had) = {
             let resolver = Resolver {
                 session,
                 names: &names,
             };
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let had = input
+                .as_deref()
+                .and_then(|i| resolver.layer(i).ok())
+                .and_then(wide_fields);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 ops::execute(&op, params, &resolver, opts.limits)
             }))
             .unwrap_or_else(|p| {
@@ -445,19 +527,22 @@ fn run_steps(pipeline: &Value, session: &mut Session, opts: &RunOptions) -> Resu
                     "internal error ({}); please report it with the pipeline",
                     panic_message(p.as_ref())
                 )))
-            })
+            });
+            (result, had)
         };
-        let out = result.map_err(|e| Error::Step {
-            step: n,
-            op: op.clone(),
-            source: Box::new(e),
-        })?;
+        let out = result.map_err(failed)?;
         let mut layer = out.layer;
         layer.id = name.clone();
         let mut summary = agis_io::summary(&layer);
+        let obj = summary.as_object_mut().expect("summary is an object");
+        if let Some(show) = &show {
+            add_rows(obj, &layer, show).map_err(failed)?;
+        }
+        if let (Some(input), Some(had)) = (&input, &had) {
+            leave_out_repeated_fields(obj, input, had);
+        }
         let id = session.insert(layer);
         names.insert(name.clone(), id.clone());
-        let obj = summary.as_object_mut().expect("summary is an object");
         // The step's own fields first, so that they cannot replace `id`, `step` or `op`.
         obj.extend(out.info);
         obj.insert("id".into(), Value::from(id));

@@ -66,6 +66,8 @@ macro_rules! sliver_note {
     };
 }
 
+const SLIVERS: &str = sliver_note!();
+
 /// Descriptions of every operation, in the order of [`OPS`].
 pub const CATALOG: &[OpDoc] = &[
     OpDoc {
@@ -305,10 +307,6 @@ pub const CATALOG: &[OpDoc] = &[
                 "largest first, for the fields of `by` without an order of their own (default false)",
             ),
             ("limit", "keep only the first N features (default all)"),
-            (
-                "show",
-                "field(s) whose values in the first 20 rows are given in the answer, as `rows`",
-            ),
         ],
         example: r#"{"op": "sort", "input": "apkaimes_area", "by": "area_m2", "descending": true, "limit": 5, "show": ["apkaime", "area_m2"], "as": "largest"}"#,
     },
@@ -397,6 +395,35 @@ pub const CATALOG: &[OpDoc] = &[
 pub const CATALOG_INPUTS: &str = "apkaimes, zones, shops, river and addresses are in LKS-92 \
     (EPSG:3059); addresses_wgs84 is in WGS84; indicator and addresses_table are tables";
 
+/// Values of parameters that the compact list of `ops` spells out, because their names alone
+/// lead to wrong guesses.
+const FORMS: &[(&str, &str, &str)] = &[
+    (
+        "spatial_join",
+        "predicate",
+        "intersects|within|contains|within_distance",
+    ),
+    ("spatial_join", "how", "first|all"),
+    (
+        "sort",
+        "by",
+        "field, or list of fields and {\"field\", \"descending\"}",
+    ),
+    (
+        "aggregate",
+        "stats",
+        "[{\"fn\": \"count\"|\"sum\"|\"mean\"|\"min\"|\"max\", \"field\": ..., \"as\": ...}]",
+    ),
+    ("aggregate", "predicate", "intersects|within"),
+    ("grid", "shape", "square|hexagon"),
+];
+
+/// The parameters every operation has.
+const COMMON: (&str, &str) = (
+    "name of the new layer (default: <input>_<op>)",
+    "field(s) whose values the answer gives as `rows`: all rows up to 50, otherwise the first 20",
+);
+
 /// How to write a pipeline, for `ops`.
 pub const PIPELINE_HELP: &str = "A pipeline is JSON: {\"inputs\": {\"name\": \"file.csv\" or \
     {\"path\": ..., \"crs\": ..., \"x\": ..., \"y\": ..., \"wkt\": ...}}, \"steps\": [{\"op\": \
@@ -406,6 +433,14 @@ pub const PIPELINE_HELP: &str = "A pipeline is JSON: {\"inputs\": {\"name\": \"f
     start from the pipeline file's folder. `inputs` and `outputs` are for the CLI; the MCP server \
     works on the layers of its session.";
 
+/// `name`, or `name: values` for the parameters in [`FORMS`].
+fn form(op: &str, param: &str) -> String {
+    FORMS
+        .iter()
+        .find(|(o, p, _)| *o == op && *p == param)
+        .map_or(param.to_string(), |(_, p, f)| format!("{p}: {f}"))
+}
+
 /// The compact list `ops` prints: each operation with what it does and an example.
 pub fn catalog() -> Value {
     let ops: Vec<Value> = CATALOG
@@ -413,13 +448,15 @@ pub fn catalog() -> Value {
         .map(|d| {
             json!({
                 "op": d.name,
-                "does": d.does,
-                "params": d.params.iter().map(|(p, _)| *p).collect::<Vec<_>>(),
+                "does": d.does.strip_suffix(SLIVERS).unwrap_or(d.does),
+                "params": d.params.iter().map(|(p, _)| form(d.name, p)).collect::<Vec<_>>(),
             })
         })
         .collect();
     json!({
         "operations": ops,
+        "common": {"as": COMMON.0, "show": COMMON.1},
+        "slivers": format!("intersect, difference, union, dissolve and clip:{SLIVERS}"),
         "pipeline": PIPELINE_HELP,
         "details": "`ops <name>` (CLI: agis ops <name>) describes the parameters of one operation, with an example",
     })
@@ -438,7 +475,7 @@ pub fn describe(op: &str) -> Option<Value> {
         "op": d.name,
         "does": d.does,
         "params": params,
-        "common": {"as": "name of the new layer (default: <input>_<op>)"},
+        "common": {"as": COMMON.0, "show": COMMON.1},
         "example": example,
         "example_layers": CATALOG_INPUTS,
     }))

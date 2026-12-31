@@ -30,7 +30,8 @@ agis export points.csv --x E --y N --source-crs 3059 -o points.shp
 ## Answers
 
 Every command prints one JSON document. `open` and `inspect` never print the layer itself, only a
-summary; `inspect --rows N` reads the values of up to 200 rows. The MCP server also keeps every answer
+summary; `inspect --rows N` reads the values of up to 200 rows. In a pipeline, `"show": ["name", "area_m2"]`
+on a step puts the values of those fields in the answer of `run`. The MCP server also keeps every answer
 under about 2 000 tokens.
 Warnings say when a CRS was assumed, when some datum
 shifts are rough (`transformation` tells for each one), when coordinates look swapped or are 0,0 placeholders, or when field names were

@@ -50,7 +50,9 @@ not refuse, and do not hide it.
 - `ops NAME` gives the parameters and an example. Look there instead of guessing.
 - Decide what happens at the edges: does touching count, can a feature fall in two zones, what about
   features that match nothing? Choose `predicate` and `keep_unmatched` on purpose.
-- For "the five largest", use `sort` with `limit` and `show`; to read values, `inspect` with `rows`.
+- Any step takes `show`: the fields whose values you want in the answer. Put steps that follow from
+  each other in one `run`, with `show` on the results and on the checks of section 5.
+- For "the five largest", use `sort` with `limit` and `show`; for more rows, `inspect` with `rows`.
 - To count or sum over overlapping zones or buffers, dissolve them first, or things count twice.
 - Rates and densities, not raw totals, belong in a choropleth of areas of different size.
 

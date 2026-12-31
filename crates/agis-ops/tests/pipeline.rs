@@ -2052,3 +2052,103 @@ fn a_point_in_two_overlapping_parts_is_joined() {
     assert_eq!(s.get("n").unwrap().features[0].properties["n"], 1);
     assert!(out.to_string().contains("into a hole"), "{out}");
 }
+
+#[test]
+fn any_step_can_show_values() {
+    let mut s = example_session();
+    let steps = json!([
+        {"op": "area", "input": "zones", "as": "z", "show": ["depot", "area_m2"]},
+        {"op": "area", "input": "addresses", "as": "a", "show": "area_m2"},
+        {"op": "aggregate", "input": "zones", "source": "addresses", "as": "n"},
+    ]);
+    let a = run(&mut s, json!({"steps": steps})).unwrap();
+    let rows = a["layers"][0]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), a["layers"][0]["features"]);
+    assert!(rows.iter().all(|r| r["area_m2"].as_f64().unwrap() > 0.0));
+    assert!(a["layers"][0].get("rows_not_shown").is_none());
+    // Up to 50 rows are given in full, of more only the first 20.
+    let n = a["layers"][1]["features"].as_u64().unwrap();
+    assert!(n > 50, "{n}");
+    assert_eq!(a["layers"][1]["rows"].as_array().unwrap().len(), 20);
+    assert_eq!(a["layers"][1]["rows_not_shown"], n - 20);
+    assert!(a["layers"][2].get("rows").is_none());
+
+    // A wrong name fails the step, names the fields there are and leaves the session alone.
+    let before = s.ids().count();
+    let step = json!({"op": "area", "input": "zones", "as": "bad", "show": ["size"]});
+    let e = run(&mut s, json!({"steps": [step]})).unwrap_err();
+    let e = e.to_string();
+    assert!(e.contains("step 1 (`area`)") && e.contains("`size`") && e.contains("area_m2"));
+    assert_eq!(s.ids().count(), before);
+    for bad in [json!([]), json!(3), json!({"a": 1})] {
+        let step = json!({"op": "area", "input": "zones", "as": "bad", "show": bad});
+        let e = run(&mut s, json!({"steps": [step]})).unwrap_err();
+        assert!(e.to_string().contains("step 1: `show` must be"), "{e}");
+    }
+}
+
+#[test]
+fn fields_of_a_wide_input_are_not_listed_again() {
+    let wide = |n: usize| {
+        let row = |i: usize| {
+            let mut r: serde_json::Map<String, Value> =
+                (0..n).map(|k| (format!("f{k}"), json!(i))).collect();
+            r.insert(
+                "maybe".into(),
+                if i == 0 { json!("x") } else { Value::Null },
+            );
+            Value::Object(r)
+        };
+        let mut s = Session::new();
+        s.insert(table("t", (0..3).map(row).collect()));
+        let steps = json!([
+            {"op": "filter", "input": "t", "where": "f0 >= 1", "as": "some"},
+            {"op": "join_table", "input": "t", "table": "t", "on": "f0", "fields": ["f1"], "prefix": "new_", "as": "joined"},
+            {"op": "aggregate", "input": "t", "by": "f0", "as": "groups"},
+        ]);
+        run(&mut s, json!({"steps": steps})).unwrap()["layers"].clone()
+    };
+    let names = |l: &Value| -> Vec<String> {
+        let f = l["fields"].as_array().unwrap();
+        f.iter()
+            .map(|f| f["name"].as_str().unwrap().into())
+            .collect()
+    };
+    let l = wide(30);
+    // `maybe` is all null after the filter: its type changed, so it is still listed.
+    assert_eq!(names(&l[0]), ["maybe"]);
+    assert_eq!(
+        l[0]["unchanged_fields"],
+        "30 of the 31 fields of `t`, not listed again"
+    );
+    assert_eq!(names(&l[1]), ["new_f1"]);
+    assert_eq!(
+        l[1]["unchanged_fields"],
+        "31 of the 31 fields of `t`, not listed again"
+    );
+    // A layer that lost fields lists what it has.
+    assert_eq!(names(&l[2]), ["f0", "count"]);
+    assert!(l[2].get("unchanged_fields").is_none());
+    // Narrow layers are listed in full.
+    let l = wide(5);
+    assert_eq!(names(&l[0]).len(), 6);
+    assert!(l[0].get("unchanged_fields").is_none());
+}
+
+/// The compact list spells out the values agents guessed wrong, and says once what holds for
+/// several operations.
+#[test]
+fn the_list_of_operations_names_shared_parameters_and_forms() {
+    let c = agis_ops::catalog();
+    let ops = c["operations"].as_array().unwrap();
+    let params = |op: &str| ops.iter().find(|o| o["op"] == op).unwrap()["params"].to_string();
+    assert!(params("spatial_join").contains("how: first|all"));
+    assert!(params("aggregate").contains("stats: ["));
+    assert!(params("grid").contains("shape: square|hexagon"));
+    assert!(params("buffer").contains("\"segments\""));
+    assert!(c["common"]["show"].is_string() && c["common"]["as"].is_string());
+    assert_eq!(c.to_string().matches("slivers, usually").count(), 1);
+    // A full description still has the note.
+    let clip = agis_ops::describe("clip").unwrap();
+    assert!(clip["does"].as_str().unwrap().contains("slivers, usually"));
+}

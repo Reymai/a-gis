@@ -14,7 +14,8 @@ expression: ops
     "keep_unmatched": "keep features without a row (default true)"
   },
   "common": {
-    "as": "name of the new layer (default: <input>_<op>)"
+    "as": "name of the new layer (default: <input>_<op>)",
+    "show": "field(s) whose values the answer gives as `rows`: all rows up to 50, otherwise the first 20"
   },
   "example": {
     "op": "join_table",
