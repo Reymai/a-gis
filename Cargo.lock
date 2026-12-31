@@ -46,6 +46,7 @@ dependencies = [
  "geojson",
  "proj4rs",
  "proptest",
+ "rstar 0.14.0",
  "serde",
  "serde_json",
  "shapefile",

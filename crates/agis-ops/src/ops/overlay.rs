@@ -4,11 +4,11 @@
 //! features whose envelopes meet its own, found through an R-tree.
 
 use super::{Ctx, OneOrMany};
-use crate::index::{Index, envelope};
+use crate::mask::{Cover, Mask};
 use crate::par;
 use crate::util::{
     FieldMerge, align, as_multi_polygon, check_fields, from_multi_polygon, invalid, is_polygonal,
-    layer_like, polygons_of, repaired,
+    layer_like, polygons_of, repaired, require_finite,
 };
 use agis_core::geo_types::{Geometry, LineString, MultiLineString, MultiPoint, MultiPolygon};
 use agis_core::{Feature, Layer, Result};
@@ -92,32 +92,45 @@ pub(crate) fn clip_geom(
     }
 }
 
-/// The polygons of `overlay` whose envelopes meet `g`'s, as one multipolygon.
-fn overlapping(
-    g: &Geometry<f64>,
-    index: &Index,
-    polys: &[Option<MultiPolygon<f64>>],
-) -> Option<MultiPolygon<f64>> {
-    let env = envelope(g)?;
-    let hits: Vec<MultiPolygon<f64>> = index
-        .candidates(&env)
-        .into_iter()
-        .filter_map(|e| polys[e.idx].clone())
-        .collect();
-    match hits.len() {
-        0 => None,
-        1 => hits.into_iter().next(),
-        _ => Some(union_all(&hits)),
+/// A geometry that lies wholly inside a mask, in the form that cutting would give it: one part of
+/// a multi-geometry stands alone.
+fn whole(g: &Geometry<f64>) -> Option<Geometry<f64>> {
+    nonzero(match g {
+        Geometry::MultiPolygon(m) => from_multi_polygon(m.clone()),
+        Geometry::MultiLineString(m) => from_lines(m.clone()),
+        Geometry::MultiPoint(m) if m.0.len() == 1 => Some(Geometry::Point(m.0[0])),
+        g => Some(g.clone()),
+    })
+}
+
+/// The part of `g` inside the polygons of all features of `mask` together (or outside them,
+/// with `invert`).
+fn clip_by_all(g: &Geometry<f64>, mask: &Mask, invert: bool) -> Option<Geometry<f64>> {
+    let mut near = vec![];
+    for (_, cover) in mask.covers(g) {
+        match cover {
+            Cover::Whole => return if invert { None } else { whole(g) },
+            Cover::Partly(m) => near.push(m),
+        }
+    }
+    match near.as_slice() {
+        [] => invert.then(|| g.clone()),
+        [m] => clip_geom(g, m, invert),
+        // A point is asked about each polygon, so it needs no union. That is exact as well: a
+        // union rounds, and a point on a border could fall outside.
+        _ if matches!(g, Geometry::Point(_) | Geometry::MultiPoint(_)) => {
+            clip_geom(g, &near.into_iter().flatten().collect(), invert)
+        }
+        _ => clip_geom(g, &union_all(&near), invert),
     }
 }
 
-/// Polygons by feature index, `None` where a feature has no geometry.
-fn polygon_table(layer: &Layer, role: &str) -> Result<Vec<Option<MultiPolygon<f64>>>> {
+fn mask_of(layer: &Layer, role: &str) -> Result<Mask> {
     let mut table = vec![None; layer.features.len()];
     for (i, mp) in polygons_of(layer, role)? {
         table[i] = Some(mp);
     }
-    Ok(table)
+    Ok(Mask::new(table))
 }
 
 #[derive(Deserialize)]
@@ -132,21 +145,18 @@ pub(crate) struct IntersectParams {
 
 /// Pieces of `a`'s features inside `b`'s polygons, with the attributes of both.
 fn intersections(a: &Layer, b: &Layer, merge: &FieldMerge, ctx: &mut Ctx) -> Result<Vec<Feature>> {
-    let polys = polygon_table(b, "overlay")?;
-    let index = Index::new(&b.features);
+    let mask = mask_of(b, "overlay")?;
     let pieces: Vec<Vec<Feature>> = par::map(&a.features, |_, f| {
         let Some(g) = &f.geometry else { return vec![] };
-        let Some(env) = envelope(g) else {
-            return vec![];
-        };
-        index
-            .candidates(&env)
+        mask.covers(g)
             .into_iter()
-            .filter_map(|e| {
-                let mask = polys[e.idx].as_ref()?;
-                let piece = clip_geom(g, mask, false)?;
+            .filter_map(|(i, cover)| {
+                let piece = match cover {
+                    Cover::Whole => whole(g),
+                    Cover::Partly(m) => clip_geom(g, &m, false),
+                }?;
                 let mut properties = f.properties.clone();
-                merge.apply(&mut properties, Some(&b.features[e.idx].properties));
+                merge.apply(&mut properties, Some(&b.features[i].properties));
                 Some(Feature {
                     geometry: Some(piece),
                     properties,
@@ -162,6 +172,8 @@ fn intersections(a: &Layer, b: &Layer, merge: &FieldMerge, ctx: &mut Ctx) -> Res
 pub(crate) fn intersect(p: IntersectParams, ctx: &mut Ctx) -> Result<Layer> {
     let a = ctx.layer(&p.input)?;
     let b = align(a, ctx.layer(&p.overlay)?, ctx)?;
+    require_finite(a)?;
+    require_finite(&b)?;
     let a = repaired(a, &mut ctx.warnings);
     let b = repaired(&b, &mut ctx.warnings).into_owned();
     let a = a.as_ref();
@@ -186,17 +198,12 @@ pub(crate) struct DifferenceParams {
 
 /// Each feature of `a` minus the polygons of `b`; features erased entirely are counted.
 fn differences(a: &Layer, b: &Layer) -> Result<(Vec<Feature>, usize)> {
-    let polys = polygon_table(b, "overlay")?;
-    let index = Index::new(&b.features);
+    let mask = mask_of(b, "overlay")?;
     let parts: Vec<Option<Feature>> = par::map(&a.features, |_, f| {
         let Some(g) = &f.geometry else {
             return Some(f.clone());
         };
-        let geometry = match overlapping(g, &index, &polys) {
-            None => Some(g.clone()),
-            Some(mask) => clip_geom(g, &mask, true),
-        };
-        geometry.map(|g| Feature {
+        clip_by_all(g, &mask, true).map(|g| Feature {
             geometry: Some(g),
             properties: f.properties.clone(),
         })
@@ -208,6 +215,8 @@ fn differences(a: &Layer, b: &Layer) -> Result<(Vec<Feature>, usize)> {
 pub(crate) fn difference(p: DifferenceParams, ctx: &mut Ctx) -> Result<Layer> {
     let a = ctx.layer(&p.input)?;
     let b = align(a, ctx.layer(&p.overlay)?, ctx)?;
+    require_finite(a)?;
+    require_finite(&b)?;
     let a = repaired(a, &mut ctx.warnings);
     let b = repaired(&b, &mut ctx.warnings).into_owned();
     let a = a.as_ref();
@@ -232,6 +241,7 @@ pub(crate) struct UnionParams {
 
 pub(crate) fn union(p: UnionParams, ctx: &mut Ctx) -> Result<Layer> {
     let input = ctx.layer(&p.input)?;
+    require_finite(input)?;
     let a = repaired(input, &mut ctx.warnings);
     let a = a.as_ref();
     let Some(overlay) = &p.overlay else {
@@ -250,6 +260,7 @@ pub(crate) fn union(p: UnionParams, ctx: &mut Ctx) -> Result<Layer> {
         return Ok(layer_like(a, features));
     };
     let b = align(a, ctx.layer(overlay)?, ctx)?;
+    require_finite(&b)?;
     let b = repaired(&b, &mut ctx.warnings).into_owned();
     polygons_of(a, "input")?;
     let merge = FieldMerge::plan(a, &b, None, &[], &p.prefix, &mut ctx.warnings)?;
@@ -386,15 +397,15 @@ pub(crate) struct ClipParams {
 pub(crate) fn clip(p: ClipParams, ctx: &mut Ctx) -> Result<Layer> {
     let a = ctx.layer(&p.input)?;
     let mask = align(a, ctx.layer(&p.mask)?, ctx)?;
+    require_finite(a)?;
+    require_finite(&mask)?;
     let mask = repaired(&mask, &mut ctx.warnings).into_owned();
     let a = repaired(a, &mut ctx.warnings);
     let a = a.as_ref();
-    let polys = polygon_table(&mask, "mask")?;
-    let index = Index::new(&mask.features);
+    let mask = mask_of(&mask, "mask")?;
     let clipped: Vec<Option<Feature>> = par::map(&a.features, |_, f| {
         let g = f.geometry.as_ref()?;
-        let m = overlapping(g, &index, &polys)?;
-        clip_geom(g, &m, false).map(|g| Feature {
+        clip_by_all(g, &mask, false).map(|g| Feature {
             geometry: Some(g),
             properties: f.properties.clone(),
         })
