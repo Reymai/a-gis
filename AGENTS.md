@@ -37,10 +37,11 @@ The crate table is in [README.md](README.md#layout). Beyond it:
 ## Rules for spatial code
 
 - Coordinates are always x, y (easting, northing or longitude, latitude), whatever axis order EPSG gives.
-- Know the CRS before you measure. A distance in a layer in degrees is in metres on the WGS84
-  ellipsoid, never in degrees. Web Mercator (EPSG:3857) units are not ground metres: `buffer`,
-  `distance`, `nearest` and `within_distance` refuse it, `area` and `length` measure on the
-  ellipsoid. Use the helpers in `util.rs`, not a new check.
+- Know the CRS before you measure. For layers in degrees, `buffer`, `distance`, `nearest` and
+  `within_distance` work in metres on the WGS84 ellipsoid. In a Mercator projection (EPSG:3857 and
+  others) units are not ground metres: these four refuse it, `area` and `length` measure on the
+  ellipsoid. `simplify` (`tolerance`) and `grid` (`size`) take CRS units, degrees included, and
+  warn; that is on purpose. Use the helpers in `util.rs`, not a new check.
 - Input rings can wind either way (Shapefile and GeoJSON differ). `geo`'s geodesic area and polygon
   booleans depend on the winding; two bugs came from that. Test both directions.
 - Do not repair, assume or drop anything silently: add a warning to the answer.
@@ -53,7 +54,9 @@ The crate table is in [README.md](README.md#layout). Beyond it:
 
 - **Same input, same bytes**, on every OS and with any number of threads. No output may depend on
   hash order, time or unrounded results of `hypot`, `sin` and the like. `par.rs` keeps input order.
-- **MCP answers stay within 8,000 bytes** (`MAX_ANSWER_BYTES`). Return a summary, never a layer.
+  One exception: the last bit of some pixels in a PNG differs between x86_64 and ARM.
+- **MCP answers stay within 8,000 bytes** of JSON (`MAX_ANSWER_BYTES`); `render` adds the map
+  image. Return a summary, never a layer.
 - **The release binary stays under 10 MB** (10,485,760 bytes) on every platform. Windows is the
   closest to the limit, so a new dependency needs a good reason.
 - **Dependencies are permissive only** (`deny.toml`). Add them to `[workspace.dependencies]` and to
@@ -69,9 +72,9 @@ The crate table is in [README.md](README.md#layout). Beyond it:
 1. Implement it in the matching file of `agis-ops/src/ops/`, and add it to the `match` in `ops/mod.rs`.
 2. Add it to `OPS` and `CATALOG` in `agis-ops/src/lib.rs`, in the same order. The catalogue is the
    documentation agents read (`agis ops`), and a test runs every example in it.
-3. Test it in `tests/pipeline.rs`, and against a GDAL or QGIS result in `tests/reference.rs`. That
-   file also checks the number of operations.
-4. Update the number of operations in `README.md`.
+3. Test it in `tests/pipeline.rs`, and against a GDAL or QGIS result in `tests/reference.rs`.
+4. Update the number of operations in `README.md` and in three tests: `tests/reference.rs` and
+   `tests/pipeline.rs` of `agis-ops`, and `tests/cli.rs` of `agis-cli`.
 
 ## Snapshots and references
 
@@ -84,6 +87,8 @@ tools/make_references.sh                                                 # needs
 ```
 
 - PNG snapshots are compared on x86_64 only, so update them there. Open the new image and look at it.
+- `make_references.sh` empties `testdata/reference/` first. Use the versions it was recorded with (GDAL
+  3.8.4, QGIS 3.34.4), and after a failed run `git restore testdata/reference`.
 - Never change a reference or a tolerance to make a test pass.
 - `tools/agent_exam.sh` runs the engine through Claude Code and costs money: only when asked. Give it
   an output folder outside this repository, or the examined agent reads this file.
