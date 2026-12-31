@@ -178,9 +178,10 @@ fn check_sort_field(layer: &Layer, key: &SortKey, ctx: &mut Ctx) {
     numbers.sort_unstable_by(|a, b| a.0.cmp(b.0));
     if let Some(w) = numbers.windows(2).find(|w| w[0].1 > w[1].1) {
         ctx.warn(format!(
-            "`{field}` holds numbers written as text, which sort as text: \"{}\" comes before \
-             \"{}\"",
-            w[0].0, w[1].0
+            "`{field}` holds numbers written as text, which sort as text: \"{}\" comes {} \"{}\"",
+            w[0].0,
+            if key.descending { "after" } else { "before" },
+            w[1].0
         ));
     }
 }

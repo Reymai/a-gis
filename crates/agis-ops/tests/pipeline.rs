@@ -1,8 +1,9 @@
 //! Pipelines: the catalog examples, sessions, error texts and limits.
 
-use agis_core::geo_types::{Geometry, Point, polygon};
+use agis_core::geo_types::{Geometry, MultiPolygon, Point, polygon};
 use agis_core::{Crs, Feature, Layer, Session, geom};
 use agis_ops::{Limits, RunOptions};
+use geo::orient::{Direction, Orient};
 use serde_json::{Map, Value, json};
 
 fn path(rel: &str) -> std::path::PathBuf {
@@ -1554,6 +1555,8 @@ fn sort_warns_about_text_and_explains_errors() {
     assert_eq!(w(answer(json!("code"), json!(null))), "null");
     assert!(w(answer(json!("minus"), json!(null))).contains("\\\"-1\\\" comes before \\\"-2\\\""));
     assert!(w(answer(json!("comma"), json!(null))).contains("written as text"));
+    let down = json!({"field": "minus", "descending": true});
+    assert!(w(answer(down, json!(null))).contains("\\\"-1\\\" comes after \\\"-2\\\""));
     let down = json!({"field": "m", "descending": true});
     assert!(w(answer(down, json!(null))).contains("numbers come after text"));
     assert!(w(answer(json!("m"), json!(null))).contains("numbers come before text"));
@@ -1569,5 +1572,139 @@ fn sort_warns_about_text_and_explains_errors() {
     ] {
         let e = answer(by, limit).unwrap_err().to_string();
         assert!(e.contains(expected), "{e}");
+}
+
+/// The union used to drop, without a word, every polygon wound unlike the first one: 8.6 of
+/// 152.3 km² here, where `difference` leaves neighbourhoods without shops as the Shapefile has
+/// them (clockwise) and turns the others round.
+#[test]
+fn dissolve_keeps_polygons_wound_either_way() {
+    let mut s = example_session();
+    run(
+        &mut s,
+        json!({"steps": [
+            {"op": "buffer", "input": "shops", "distance": 1000, "dissolve": true, "as": "near"},
+            {"op": "difference", "input": "apkaimes", "overlay": "near", "as": "far"},
+            {"op": "area", "input": "far", "as": "parts"},
+            {"op": "dissolve", "input": "far", "as": "d"},
+            {"op": "area", "input": "d", "as": "dissolved"},
+            {"op": "union", "input": "far", "as": "u"},
+            {"op": "area", "input": "u", "as": "united"},
+        ]}),
+    )
+    .unwrap();
+    let parts = total(&s, "parts", "area_m2");
+    assert!((parts - 152.285e6).abs() < 0.01e6, "{parts}");
+    for id in ["dissolved", "united"] {
+        let whole = total(&s, id, "area_m2");
+        assert!((whole - parts).abs() < 10.0, "{id}: {whole}, parts {parts}");
+    }
+}
+
+/// `geo` already orients what it buffers; this guards the dissolve after it.
+#[test]
+fn buffers_keep_polygons_wound_either_way() {
+    let square = |x: f64, ccw: bool| {
+        let p = polygon![(x: x, y: 0.0), (x: x + 100.0, y: 0.0), (x: x + 100.0, y: 100.0), (x: x, y: 100.0)];
+        let direction = if ccw {
+            Direction::Default
+        } else {
+            Direction::Reversed
+        };
+        p.orient(direction)
+    };
+    let (a, b) = (square(500_000.0, true), square(500_500.0, false));
+    let feature = |g: Geometry<f64>| Feature {
+        geometry: Some(g),
+        properties: Map::new(),
+    };
+    for (id, geometries) in [
+        (
+            "multi",
+            vec![Geometry::from(MultiPolygon(vec![a.clone(), b.clone()]))],
+        ),
+        (
+            "multi_reversed",
+            vec![Geometry::from(MultiPolygon(vec![b.clone(), a.clone()]))],
+        ),
+        ("features", vec![a.clone().into(), b.clone().into()]),
+    ] {
+        let mut s = Session::new();
+        s.insert(Layer {
+            id: id.into(),
+            crs: Some(Crs::LKS92),
+            features: geometries.into_iter().map(feature).collect(),
+        });
+        run(
+            &mut s,
+            json!({"steps": [
+                {"op": "buffer", "input": id, "distance": 10, "dissolve": true, "as": "b"},
+                {"op": "area", "input": "b", "as": "out"},
+            ]}),
+        )
+        .unwrap();
+        let area = total(&s, "out", "area_m2");
+        // Two squares of 100 m, each with a 10 m margin and rounded corners.
+        assert!((area - 2.0 * 14_312.0).abs() < 10.0, "{id}: {area}");
+    }
+}
+
+/// `difference`, `clip` and a zero buffer merge the overlay with the same union.
+#[test]
+fn masks_may_mix_winding_orders() {
+    let rect = |x0: f64, y0: f64, x1: f64, y1: f64| polygon![(x: x0, y: y0), (x: x1, y: y0), (x: x1, y: y1), (x: x0, y: y1)];
+    let layer = |id: &str, polygons: Vec<geo::Polygon<f64>>| Layer {
+        id: id.into(),
+        crs: Some(Crs::LKS92),
+        features: polygons
+            .into_iter()
+            .map(|p| Feature {
+                geometry: Some(p.into()),
+                properties: Map::new(),
+            })
+            .collect(),
+    };
+    let (x, y) = (500_000.0, 300_000.0);
+    let mut s = Session::new();
+    s.insert(layer("base", vec![rect(x, y, x + 1000.0, y + 1000.0)]));
+    // Together 1000 x 600 m, overlapping by 200 m.
+    let left = rect(x, y, x + 600.0, y + 600.0);
+    let right = rect(x + 400.0, y, x + 1000.0, y + 600.0).orient(Direction::Reversed);
+    s.insert(layer("mask", vec![left, right]));
+    // A hole of 10 x 10 m wound like the exterior.
+    let holed = geo::Polygon::new(
+        rect(x, y, x + 100.0, y + 100.0).exterior().clone(),
+        vec![
+            rect(x + 40.0, y + 40.0, x + 50.0, y + 50.0)
+                .exterior()
+                .clone(),
+        ],
+    );
+    s.insert(layer("holed", vec![holed]));
+    for (mut step, expected) in [
+        (
+            json!({"op": "difference", "input": "base", "overlay": "mask"}),
+            400_000.0,
+        ),
+        (
+            json!({"op": "clip", "input": "base", "mask": "mask"}),
+            600_000.0,
+        ),
+        (
+            json!({"op": "buffer", "input": "mask", "distance": 0, "dissolve": true}),
+            600_000.0,
+        ),
+        (json!({"op": "dissolve", "input": "holed"}), 9_900.0),
+    ] {
+        let op = step["op"].as_str().unwrap().to_owned();
+        let (result, out) = (format!("{op}_r"), format!("{op}_area"));
+        step["as"] = json!(result);
+        run(
+            &mut s,
+            json!({"steps": [step, {"op": "area", "input": result, "as": out}]}),
+        )
+        .unwrap();
+        let area = total(&s, &out, "area_m2");
+        assert!((area - expected).abs() < 0.01, "{step}: {area}");
     }
 }
