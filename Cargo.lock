@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agis-cli"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "agis-core",
  "agis-io",
@@ -25,7 +25,7 @@ dependencies = [
 
 [[package]]
 name = "agis-core"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "geo-types",
  "serde",
@@ -35,7 +35,7 @@ dependencies = [
 
 [[package]]
 name = "agis-io"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "agis-core",
  "crs-definitions",
@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "agis-mcp"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "agis-core",
  "agis-io",
@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "agis-ops"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "agis-core",
  "agis-io",
@@ -94,7 +94,7 @@ dependencies = [
 
 [[package]]
 name = "agis-render"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "agis-core",
  "agis-io",
