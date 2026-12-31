@@ -4,7 +4,7 @@
 use super::Ctx;
 use crate::util::{
     as_multi_polygon, check_number, from_multi_polygon, invalid, is_geographic, is_polygonal,
-    layer_like, require_projected,
+    layer_like, on_ellipsoid,
 };
 use crate::{par, simplify as tps};
 use agis_core::geo_types::{Coord, Geometry, LineString, MultiPolygon, Point};
@@ -76,7 +76,7 @@ const MAX_SEGMENTS: u32 = 90;
 
 pub(crate) fn buffer(p: BufferParams, ctx: &mut Ctx) -> Result<Layer> {
     let layer = ctx.layer(&p.input)?;
-    require_projected(layer, "distance")?;
+    let geodesic = on_ellipsoid(layer, "distance", ctx)?;
     let layer = crate::util::repaired(layer, &mut ctx.warnings);
     let layer = layer.as_ref();
     let d = check_number("distance", p.distance, -1e8, 1e8)?;
@@ -86,6 +86,15 @@ pub(crate) fn buffer(p: BufferParams, ctx: &mut Ctx) -> Result<Layer> {
             p.segments
         )));
     }
+    if geodesic && d.abs() > crate::geodesic::MAX_BUFFER_M {
+        return Err(invalid(format!(
+            "`distance` can be at most {} m for a layer in degrees, got {d}",
+            crate::geodesic::MAX_BUFFER_M
+        )));
+    }
+    if geodesic {
+        crate::geodesic::check_buffered(&layer.features)?;
+    }
     let angle = std::f64::consts::FRAC_PI_2 / f64::from(p.segments);
     // Built per feature: the style holds an `Rc` and cannot be shared between threads.
     let style = || {
@@ -93,14 +102,23 @@ pub(crate) fn buffer(p: BufferParams, ctx: &mut Ctx) -> Result<Layer> {
             .line_join(LineJoin::Round(angle))
             .line_cap(LineCap::Round(angle))
     };
-    let buffered: Vec<Option<MultiPolygon<f64>>> = par::map(&layer.features, |_, f| {
+    let one = |f: &Feature| {
         let g = f.geometry.as_ref()?;
         if d == 0.0 {
             // A zero buffer keeps areas as they are and has no area for points and lines.
             return as_multi_polygon(g);
         }
-        Some(g.buffer_with_style(style()))
-    });
+        Some(if geodesic {
+            crate::geodesic::buffer(g, d, angle)
+        } else {
+            g.buffer_with_style(style())
+        })
+    };
+    let buffered: Vec<Option<MultiPolygon<f64>>> = if geodesic {
+        par::map_slow(&layer.features, one)
+    } else {
+        par::map(&layer.features, |_, f| one(f))
+    };
     let emptied = layer
         .features
         .iter()
@@ -115,7 +133,10 @@ pub(crate) fn buffer(p: BufferParams, ctx: &mut Ctx) -> Result<Layer> {
     }
     if p.dissolve {
         let parts: Vec<MultiPolygon<f64>> = buffered.into_iter().flatten().collect();
-        let union = crate::ops::overlay::union_all(&parts);
+        let mut union = crate::ops::overlay::union_all(&parts);
+        if geodesic {
+            union = crate::geodesic::snapped(union);
+        }
         let features = from_multi_polygon(union)
             .map(|g| Feature {
                 geometry: Some(g),

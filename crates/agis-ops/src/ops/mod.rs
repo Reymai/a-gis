@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 mod attrs;
 mod create;
 mod geometry;
-mod overlay;
+pub(crate) mod overlay;
 mod relate;
 
 /// Limits that keep one step from exhausting memory.

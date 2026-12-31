@@ -306,7 +306,7 @@ fn run_writes_outputs_only_after_every_step() {
     // A failing step writes nothing.
     let bad = serde_json::json!({
         "inputs": {"shops": path("riga/supermarkets_osm.csv")},
-        "steps": [{"op": "buffer", "input": "shops", "distance": 500, "as": "areas"}],
+        "steps": [{"op": "buffer", "input": "shops", "distance": 500, "segments": 0, "as": "areas"}],
         "outputs": {"areas": "never.geojson"}
     });
     std::fs::write(dir.path().join("bad.json"), bad.to_string()).unwrap();
@@ -314,7 +314,7 @@ fn run_writes_outputs_only_after_every_step() {
     assert_eq!(out.status.code(), Some(1));
     let err = stderr(&out);
     assert!(
-        err.contains("step 1 (`buffer`)") && err.contains("reproject"),
+        err.contains("step 1 (`buffer`)") && err.contains("`segments`"),
         "{err}"
     );
     assert!(!dir.path().join("never.geojson").exists());

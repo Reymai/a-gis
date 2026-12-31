@@ -6,6 +6,7 @@
 
 mod coverage;
 pub mod expr;
+mod geodesic;
 mod index;
 pub mod ops;
 mod par;
@@ -80,12 +81,12 @@ pub const CATALOG: &[OpDoc] = &[
     },
     OpDoc {
         name: "buffer",
-        does: "Area within a distance of each feature. Needs a projected CRS in metres, not degrees or Web Mercator (EPSG:3857).",
+        does: "Area within a distance of each feature. In a layer in degrees the distance is in metres on the ground, anywhere on Earth. Not for Web Mercator (EPSG:3857).",
         params: &[
             INPUT,
             (
                 "distance",
-                "in CRS units; negative shrinks polygons (required)",
+                "in CRS units, or metres for degrees; negative shrinks polygons (required)",
             ),
             ("segments", "segments per quarter circle, 1-90 (default 16)"),
             (
@@ -229,7 +230,10 @@ pub const CATALOG: &[OpDoc] = &[
                 "predicate",
                 "intersects (default), within, contains or within_distance",
             ),
-            ("distance", "for within_distance, in CRS units"),
+            (
+                "distance",
+                "for within_distance, in CRS units, or metres for degrees",
+            ),
             (
                 "how",
                 "first: one row per feature (default); all: one row per match",
@@ -245,14 +249,14 @@ pub const CATALOG: &[OpDoc] = &[
     },
     OpDoc {
         name: "nearest",
-        does: "The k nearest features of `target` for each feature, with their fields, `nearest_distance` and `nearest_rank`.",
+        does: "The k nearest features of `target` for each feature, with their fields, `nearest_distance` (CRS units, or metres for degrees) and `nearest_rank`.",
         params: &[
             INPUT,
             ("target", "layer to search (required)"),
             ("k", "neighbours per feature, 1-100 (default 1)"),
             (
                 "max_distance",
-                "ignore features farther than this (CRS units)",
+                "ignore features farther than this (CRS units, or metres for degrees)",
             ),
             ("fields", "fields of `target` to copy (default all)"),
             ("prefix", "put before copied field names (default none)"),
@@ -265,7 +269,7 @@ pub const CATALOG: &[OpDoc] = &[
     },
     OpDoc {
         name: "distance",
-        does: "Adds the distance from each feature to the nearest feature of `target` (0 when they touch), planar in the CRS of `input`; the accuracy is that of the input geometries.",
+        does: "Adds the distance from each feature to the nearest feature of `target` (0 when they touch), planar in the CRS of `input`, or in metres on the ellipsoid when that is in degrees; the accuracy is that of the input geometries.",
         params: &[
             INPUT,
             ("target", "layer to measure to (required)"),
