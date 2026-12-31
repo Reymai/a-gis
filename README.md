@@ -4,7 +4,7 @@
 
 # A-GIS
 
-**Agentic GIS: spatial analysis and maps for AI agents.**<br>
+**Agentic GIS: lightweight spatial analysis and maps for AI agents.**<br>
 An MCP server and a command line in one binary. It does not need QGIS, GDAL or Python.
 
 [![CI](https://github.com/Reymai/a-gis/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Reymai/a-gis/actions/workflows/ci.yml)
