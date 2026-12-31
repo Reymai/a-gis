@@ -312,6 +312,9 @@ pub(crate) fn write(
     };
     let mut w = csv::WriterBuilder::new()
         .delimiter(delimiter)
+        // For every full buffer `csv` searches all that is left of a field for quotes: with its
+        // 8 KB, one multipolygon of a million parts took minutes.
+        .buffer_capacity(4 << 20)
         .from_writer(Vec::new());
     let io = |e: csv::Error| Error::Write {
         path: layer.id.clone(),
@@ -353,6 +356,24 @@ mod tests {
 
     fn parse(text: &str, cols: &CsvColumns) -> Read {
         read(text.as_bytes(), Path::new("t.csv"), "t".into(), cols).unwrap()
+    }
+
+    #[test]
+    fn a_very_long_wkt_is_written_fast() {
+        // At least 50 MB of WKT.
+        let line = (0..5_000_000).map(|i| (f64::from(i) + 0.5, 0.5)).collect();
+        let layer = Layer {
+            id: "long".into(),
+            crs: None,
+            features: vec![Feature {
+                geometry: Some(Geometry::LineString(line)),
+                properties: Default::default(),
+            }],
+        };
+        let start = std::time::Instant::now();
+        let bytes = write(&layer, None, false, b',').unwrap();
+        assert!(bytes.len() > 50_000_000, "{}", bytes.len());
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
 
     #[test]
