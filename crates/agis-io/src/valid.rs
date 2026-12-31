@@ -5,7 +5,7 @@
 use agis_core::geo_types::{Geometry, MultiPolygon, Rect};
 use geo::coordinate_position::CoordPos;
 use geo::dimensions::Dimensions;
-use geo::{BoundingRect, Relate, Validation};
+use geo::{BoundingRect, PreparedGeometry, Relate, Validation};
 
 /// The same answer as `geo`'s `is_valid`.
 pub fn is_valid(g: &Geometry<f64>) -> bool {
@@ -36,13 +36,17 @@ fn multi_polygon(m: &MultiPolygon<f64>) -> bool {
         .collect();
     parts.sort_by(|(a, _), (b, _)| a.min().x.total_cmp(&b.min().x));
     parts.iter().enumerate().all(|(k, (a, i))| {
+        // Once per part: a large one may have thousands of small ones in its box.
+        let mut prepared = None;
         parts[k + 1..]
             .iter()
             .take_while(|(b, _)| b.min().x <= a.max().x)
             .filter(|(b, _)| b.min().y <= a.max().y && a.min().y <= b.max().y)
             .all(|(_, j)| {
                 // Parts may touch only at points.
-                let im = m.0[*i].relate(&m.0[*j]);
+                let im = prepared
+                    .get_or_insert_with(|| PreparedGeometry::from(&m.0[*i]))
+                    .relate(&m.0[*j]);
                 im.get(CoordPos::Inside, CoordPos::Inside) != Dimensions::TwoDimensional
                     && im.get(CoordPos::OnBoundary, CoordPos::OnBoundary)
                         != Dimensions::OneDimensional
