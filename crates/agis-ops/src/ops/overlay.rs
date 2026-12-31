@@ -12,8 +12,9 @@ use crate::util::{
 };
 use agis_core::geo_types::{Geometry, LineString, MultiLineString, MultiPoint, MultiPolygon};
 use agis_core::{Feature, Layer, Result};
+use geo::bool_ops::FillRule;
 use geo::orient::{Direction, Orient};
-use geo::{Area, BooleanOps, Intersects, unary_union};
+use geo::{Area, BooleanOps, Euclidean, Intersects, Length, unary_union};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -97,7 +98,12 @@ pub(crate) fn clip_geom(
 fn whole(g: &Geometry<f64>) -> Option<Geometry<f64>> {
     nonzero(match g {
         Geometry::MultiPolygon(m) => from_multi_polygon(m.clone()),
-        Geometry::MultiLineString(m) => from_lines(m.clone()),
+        Geometry::LineString(_) | Geometry::MultiLineString(_) => {
+            // The overlay drops lines without length too.
+            let mut m = lines_of(g)?;
+            m.0.retain(|l| Euclidean.length(l) > 0.0);
+            from_lines(m)
+        }
         Geometry::MultiPoint(m) if m.0.len() == 1 => Some(Geometry::Point(m.0[0])),
         g => Some(g.clone()),
     })
@@ -121,7 +127,17 @@ fn clip_by_all(g: &Geometry<f64>, mask: &Mask, invert: bool) -> Option<Geometry<
         _ if matches!(g, Geometry::Point(_) | Geometry::MultiPoint(_)) => {
             clip_geom(g, &near.into_iter().flatten().collect(), invert)
         }
-        _ => clip_geom(g, &union_all(&near), invert),
+        // The lines within a collection still go through the union.
+        _ => match lines_of(g) {
+            // A line is cut by all of them at once, wound alike so that they add up. A union
+            // first would round their borders away from a line that runs along them.
+            Some(line) => {
+                let all: MultiPolygon<f64> = near.into_iter().flatten().collect();
+                let all = all.orient(Direction::Default);
+                from_lines(all.clip_with_fill_rule(&line, invert, FillRule::NonZero))
+            }
+            None => clip_geom(g, &union_all(&near), invert),
+        },
     }
 }
 

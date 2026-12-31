@@ -331,7 +331,7 @@ pub(crate) fn require_finite(layer: &Layer) -> Result<()> {
         if !finite {
             return Err(invalid(format!(
                 "feature {i} of `{}` (counting from 0) has a coordinate that is NaN or infinite; \
-                 fix the data or leave the feature out with `filter`",
+                 fix it in the data",
                 layer.id
             )));
         }
