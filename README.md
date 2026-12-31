@@ -72,7 +72,8 @@ Coordinates are always written x, y (easting, northing or longitude, latitude), 
 do, even where the EPSG axis order of the CRS is the other way round (3059 is northing, easting).
 
 Coordinates in GeoJSON and CSV are rounded to 0.1 mm (9 decimals in degrees, 4 in metres), so
-the same input gives the same bytes. `export` never overwrites a file unless given `--overwrite`.
+the same input gives the same bytes. Where that would make a valid polygon invalid, the layer gets
+more decimals and a warning. `export` never overwrites a file unless given `--overwrite`.
 
 ## Layout
 
