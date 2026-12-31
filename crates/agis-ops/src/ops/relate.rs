@@ -1,10 +1,11 @@
 //! Relations between layers: spatial_join, nearest, distance.
 
 use super::Ctx;
+use crate::geodesic::GeodesicIndex;
 use crate::index::{Index, Pos, PreparedArea, envelope, expand};
 use crate::par;
 use crate::util::{
-    FieldMerge, align, check_number, crs_of, invalid, layer_like, require_projected,
+    FieldMerge, align, between_on_ellipsoid, check_number, crs_of, invalid, layer_like,
 };
 use agis_core::geo_types::Geometry;
 use agis_core::{Feature, Layer, Result};
@@ -114,14 +115,16 @@ fn join_one(
 pub(crate) fn spatial_join(p: JoinParams, ctx: &mut Ctx) -> Result<Layer> {
     let a = ctx.layer(&p.input)?;
     let b = align(a, ctx.layer(&p.join)?, ctx)?;
+    let mut geodesic = false;
     let d = match (p.predicate, p.distance) {
         (Predicate::WithinDistance, Some(d)) => {
-            require_projected(a, "distance")?;
+            geodesic = between_on_ellipsoid(a, &b, "distance", ctx)?;
             check_number("distance", d, 0.0, 1e8)?
         }
         (Predicate::WithinDistance, None) => {
             return Err(invalid(
-                "`predicate`: \"within_distance\" needs `distance`, in the units of the CRS",
+                "`predicate`: \"within_distance\" needs `distance`, in the units of the CRS, or in metres \
+                 for a layer in degrees",
             ));
         }
         (_, Some(_)) => {
@@ -143,22 +146,28 @@ pub(crate) fn spatial_join(p: JoinParams, ctx: &mut Ctx) -> Result<Layer> {
     let prepared: Vec<Option<PreparedArea>> = par::map(&b.features, |_, f| {
         f.geometry.as_ref().and_then(PreparedArea::new)
     });
+    let geodesic = geodesic.then(|| GeodesicIndex::new(&b.features));
     let first = p.how == How::First;
     let pred = p.predicate;
     let budget = ctx.row_budget();
     let keep_unmatched = p.keep_unmatched;
-    let matches: Vec<Vec<usize>> = par::map(&a.features, |_, f| {
+    let search = |f: &Feature| {
         if budget.exhausted() {
             return vec![];
         }
-        let out = join_one(f, pred, d, first, &index, &prepared);
+        let out = match (&geodesic, &f.geometry) {
+            (Some(index), Some(g)) => index.within(g, d),
+            (Some(_), None) => vec![],
+            (None, _) => join_one(f, pred, d, first, &index, &prepared),
+        };
         budget.take(match (out.len(), first) {
             (0, _) => usize::from(keep_unmatched),
             (_, true) => 1,
             (n, false) => n,
         });
         out
-    });
+    };
+    let matches: Vec<Vec<usize>> = search_all(&a.features, geodesic.is_some(), search);
     // Past the budget the workers returned empty lists, so the counts below would be wrong;
     // this check fails first.
     budget.check("`spatial_join`")?;
@@ -219,6 +228,49 @@ pub(crate) struct NearestParams {
     keep_unmatched: bool,
 }
 
+/// Runs a search for every feature; geodesic searches between large polygons take long each.
+fn search_all<R: Send>(
+    features: &[Feature],
+    geodesic: bool,
+    search: impl Fn(&Feature) -> R + Sync,
+) -> Vec<R> {
+    if geodesic {
+        par::map_slow(features, search)
+    } else {
+        par::map(features, |_, f| search(f))
+    }
+}
+
+/// Nearest-neighbour search in the plane of the CRS, or in metres on the ellipsoid.
+enum Search<'a> {
+    Planar(Index<'a>),
+    Geodesic(GeodesicIndex<'a>),
+}
+
+impl<'a> Search<'a> {
+    fn new(features: &'a [Feature], geodesic: bool) -> Self {
+        if geodesic {
+            Search::Geodesic(GeodesicIndex::new(features))
+        } else {
+            Search::Planar(Index::new(features))
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        match self {
+            Search::Planar(i) => i.is_empty(),
+            Search::Geodesic(i) => i.is_empty(),
+        }
+    }
+
+    fn nearest(&self, g: &Geometry<f64>, k: usize, max: Option<f64>) -> Vec<(usize, f64)> {
+        match self {
+            Search::Planar(i) => i.nearest(g, k, max),
+            Search::Geodesic(i) => i.nearest(g, k, max),
+        }
+    }
+}
+
 fn one() -> usize {
     1
 }
@@ -244,7 +296,7 @@ fn warn_replaced(layer: &Layer, names: &[&str], ctx: &mut Ctx) {
 pub(crate) fn nearest(p: NearestParams, ctx: &mut Ctx) -> Result<Layer> {
     let a = ctx.layer(&p.input)?;
     let b = align(a, ctx.layer(&p.target)?, ctx)?;
-    require_projected(a, "max_distance")?;
+    let geodesic = between_on_ellipsoid(a, &b, "max_distance", ctx)?;
     if !(1..=MAX_K).contains(&p.k) {
         return Err(invalid(format!(
             "`k` must be from 1 to {MAX_K}, got {}",
@@ -265,9 +317,9 @@ pub(crate) fn nearest(p: NearestParams, ctx: &mut Ctx) -> Result<Layer> {
     )?;
     let (dist_field, rank_field) = ("nearest_distance", "nearest_rank");
     warn_replaced(a, &[dist_field, rank_field], ctx);
-    let index = Index::new(&b.features);
+    let index = Search::new(&b.features, geodesic);
     let budget = ctx.row_budget();
-    let found: Vec<Vec<(usize, f64)>> = par::map(&a.features, |_, f| {
+    let search = |f: &Feature| {
         if budget.exhausted() {
             return vec![];
         }
@@ -281,7 +333,8 @@ pub(crate) fn nearest(p: NearestParams, ctx: &mut Ctx) -> Result<Layer> {
             near.len()
         });
         near
-    });
+    };
+    let found: Vec<Vec<(usize, f64)>> = search_all(&a.features, geodesic, search);
     budget.check("`nearest`")?;
     let rows = found
         .iter()
@@ -334,19 +387,23 @@ pub(crate) struct DistanceParams {
 pub(crate) fn distance(p: DistanceParams, ctx: &mut Ctx) -> Result<Layer> {
     let a = ctx.layer(&p.input)?;
     let b = align(a, ctx.layer(&p.target)?, ctx)?;
-    require_projected(a, "distance")?;
-    let units = agis_io::crs::info(crs_of(a)?)?.units;
-    ctx.info.insert(
-        "measure".into(),
-        serde_json::json!({
-            "method": format!(
-                "planar, in {}: grid distance, which differs from the ellipsoidal one by the \
-                 scale of the projection",
-                crs_of(a)?
-            ),
-            "accuracy": crate::util::MEASURE_ACCURACY,
-        }),
-    );
+    let geodesic = between_on_ellipsoid(a, &b, "distance", ctx)?;
+    let units = if geodesic {
+        "metre".into()
+    } else {
+        ctx.info.insert(
+            "measure".into(),
+            serde_json::json!({
+                "method": format!(
+                    "planar, in {}: grid distance, which differs from the ellipsoidal one by \
+                     the scale of the projection",
+                    crs_of(a)?
+                ),
+                "accuracy": crate::util::MEASURE_ACCURACY,
+            }),
+        );
+        agis_io::crs::info(crs_of(a)?)?.units
+    };
     let field = match p.field {
         Some(f) => f,
         None if units == "metre" => "distance_m".into(),
@@ -359,17 +416,18 @@ pub(crate) fn distance(p: DistanceParams, ctx: &mut Ctx) -> Result<Layer> {
         }
     };
     warn_replaced(a, &[field.as_str()], ctx);
-    let index = Index::new(&b.features);
+    let index = Search::new(&b.features, geodesic);
     if index.is_empty() {
         ctx.warn(format!(
             "`{}` has no geometries, so every distance is empty",
             b.id
         ));
     }
-    let dists: Vec<Option<f64>> = par::map(&a.features, |_, f| {
+    let search = |f: &Feature| {
         let g = f.geometry.as_ref()?;
         index.nearest(g, 1, None).first().map(|(_, d)| *d)
-    });
+    };
+    let dists: Vec<Option<f64>> = search_all(&a.features, geodesic, search);
     let features = a
         .features
         .iter()

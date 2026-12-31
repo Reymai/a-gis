@@ -86,7 +86,7 @@ fn every_catalog_example_runs() {
     // In catalog order: `buffer` makes the `shop_areas` that later examples use.
     let answer = run(&mut s, json!({"steps": steps})).unwrap_or_else(|e| panic!("{e}"));
     let layers = answer["layers"].as_array().unwrap();
-    assert_eq!(layers.len(), 21);
+    assert_eq!(layers.len(), 22);
     for (l, d) in layers.iter().zip(agis_ops::CATALOG) {
         assert_eq!(l["op"], d.name);
         assert!(
@@ -163,8 +163,8 @@ fn errors_say_what_is_wrong_and_how_to_fix_it() {
             &["missing field `distance`"],
         ),
         (
-            step(json!({"op": "buffer", "input": "addresses_wgs84", "distance": 100})),
-            &["EPSG:4326", "reproject", "3059"],
+            step(json!({"op": "buffer", "input": "addresses_wgs84", "distance": 6e6})),
+            &["at most 5000000 m", "degrees"],
         ),
         (
             step(json!({"op": "buffer", "input": "shop", "distance": 100})),
@@ -1421,6 +1421,312 @@ fn edges_that_stay_off_are_a_warning() {
         let w = answer["layers"][0]["warnings"].to_string();
         assert!(w.contains(text), "{id}: {answer}");
     }
+}
+
+/// Review of #59: the check for numbers in text walked the leading nulls again for each value.
+#[test]
+fn sorting_text_after_many_nulls_is_fast() {
+    let n = 100_000;
+    let rows = (0..n)
+        .map(|i| match i < n / 2 {
+            true => json!({"code": null}),
+            false => json!({"code": format!("{i:06}")}),
+        })
+        .collect();
+    let mut s = Session::new();
+    s.insert(table("t", rows));
+    let start = std::time::Instant::now();
+    let step = json!({"op": "sort", "input": "t", "by": "code", "show": "code"});
+    let a = run(&mut s, json!({"steps": [step]})).unwrap();
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    assert_eq!(a["layers"][0]["rows"][0]["code"], "050000");
+    assert_eq!(a["layers"][0]["rows_not_shown"], n - 20);
+}
+
+#[test]
+fn a_statistic_can_be_just_its_name() {
+    let mut s = example_session();
+    let mut stats = |v: Value| {
+        let step = json!({"op": "aggregate", "input": "zones", "source": "addresses", "stats": v});
+        run(&mut s, json!({"steps": [step]})).map(|a| a["layers"][0]["fields"].clone())
+    };
+    assert_eq!(
+        stats(json!(["count"])).unwrap(),
+        stats(json!([{"fn": "count"}])).unwrap()
+    );
+    let e = stats(json!(["median"])).unwrap_err().to_string();
+    assert!(e.contains("unknown variant `median`"), "{e}");
+}
+
+/// Features without geometry, one per object.
+fn table(id: &str, rows: Value) -> Layer {
+    Layer {
+        id: id.into(),
+        crs: None,
+        features: rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| Feature {
+                geometry: None,
+                properties: r.as_object().unwrap().clone(),
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn sort_orders_features_and_keeps_the_first() {
+    let mut s = Session::new();
+    s.insert(table(
+        "t",
+        json!([
+            {"id": 1, "a": "x", "n": 2},
+            {"id": 2, "a": "y", "n": 10.5},
+            {"id": 3, "a": "x", "n": null},
+            {"id": 4, "a": "y", "n": -3},
+            {"id": 5, "a": "x", "n": 10},
+            {"id": 6, "n": 2.0}
+        ]),
+    ));
+    let mut sorted = |params: Value| {
+        let mut step = json!({"op": "sort", "input": "t", "as": "r"});
+        step.as_object_mut()
+            .unwrap()
+            .extend(params.as_object().unwrap().clone());
+        let answer = run(&mut s, json!({"steps": [step]})).unwrap_or_else(|e| panic!("{e}"));
+        let layer = &answer["layers"][0];
+        let id = layer["id"].as_str().unwrap();
+        let ids: Vec<i64> = s
+            .get(id)
+            .unwrap()
+            .features
+            .iter()
+            .map(|f| f.properties["id"].as_i64().unwrap())
+            .collect();
+        (ids, layer.clone())
+    };
+    // Equal values (2 and 2.0) keep their order in both directions; nulls stay last.
+    let (ids, up) = sorted(json!({"by": "n"}));
+    assert_eq!(ids, [4, 1, 6, 5, 2, 3]);
+    assert!(
+        up["warnings"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("1 feature(s) have no `n`"),
+        "{up}"
+    );
+    assert_eq!(
+        sorted(json!({"by": "n", "descending": true})).0,
+        [2, 5, 1, 6, 4, 3]
+    );
+    // An order of its own for one field; a missing field counts as null.
+    assert_eq!(
+        sorted(json!({"by": ["a", {"field": "n", "descending": true}]})).0,
+        [5, 1, 3, 2, 4, 6]
+    );
+    // `limit` that cuts between equals says so, and `show` gives the values.
+    let (ids, top) = sorted(json!({"by": "n", "limit": 2, "show": ["id", "n"]}));
+    assert_eq!(ids, [4, 1]);
+    assert_eq!(top["rows"], json!([{"id": 4, "n": -3}, {"id": 1, "n": 2}]));
+    assert!(top.to_string().contains("1 more feature(s) have the same"));
+    assert!(top.get("rows_not_shown").is_none(), "{top}");
+    let (ids, all) = sorted(json!({"by": "id", "limit": 100}));
+    assert_eq!(ids.len(), 6);
+    assert!(all.get("warnings").is_none(), "{all}");
+}
+
+#[test]
+fn sort_warns_about_text_and_explains_errors() {
+    let mut s = Session::new();
+    s.insert(table(
+        "t",
+        json!([
+            {"n": "9", "code": "010", "minus": "-1", "comma": "9,5", "m": 1},
+            {"n": "10", "code": "009", "minus": "-2", "comma": "10,5", "m": "a"}
+        ]),
+    ));
+    let mut answer = |by: Value, limit: Value| {
+        let step = json!({"op": "sort", "input": "t", "by": by, "limit": limit});
+        run(&mut s, json!({"steps": [step]})).map(|a| a["layers"][0]["warnings"].to_string())
+    };
+    let w = |a: agis_core::Result<String>| a.unwrap();
+    assert!(w(answer(json!("n"), json!(null))).contains("written as text"));
+    assert_eq!(w(answer(json!("code"), json!(null))), "null");
+    assert!(w(answer(json!("minus"), json!(null))).contains("\\\"-1\\\" comes before \\\"-2\\\""));
+    assert!(w(answer(json!("comma"), json!(null))).contains("written as text"));
+    let down = json!({"field": "minus", "descending": true});
+    assert!(w(answer(down, json!(null))).contains("\\\"-1\\\" comes after \\\"-2\\\""));
+    let down = json!({"field": "m", "descending": true});
+    assert!(w(answer(down, json!(null))).contains("numbers come after text"));
+    assert!(w(answer(json!("m"), json!(null))).contains("numbers come before text"));
+    for (by, limit, expected) in [
+        (json!("N"), json!(null), "has no field `N`"),
+        (json!([]), json!(null), "`by` must be a field name"),
+        (
+            json!({"field": "n", "order": "desc"}),
+            json!(null),
+            "`by` must be a field name",
+        ),
+        (json!("n"), json!(0), "at least 1"),
+    ] {
+        let e = answer(by, limit).unwrap_err().to_string();
+        assert!(e.contains(expected), "{e}");
+    }
+}
+
+#[test]
+fn degrees_and_metres_give_the_same_answers() {
+    // On the ground against the plane of LKS-92, whose scale is off by up to 0.04 % at Riga.
+    let mut s = example_session();
+    s.insert(open("riga/supermarkets_osm.csv", "shops_wgs84"));
+    // The river again, with its long edges kept in place.
+    let river = open("riga/daugava_ne10m.geojson", "river_wgs84");
+    let (mut dense, _) = agis_io::reproject_edges(&river, Crs::LKS92, true).unwrap();
+    dense.id = "river_dense".into();
+    s.insert(dense);
+    s.insert(river.clone());
+    s.insert(Layer {
+        id: "river_dense_wgs84".into(),
+        ..river
+    });
+    let mut both = |op: Value| -> [Layer; 2] {
+        ["", "_wgs84"].map(|suffix| {
+            let mut op = op.clone();
+            for k in ["input", "join", "target"] {
+                if let Some(v) = op.get(k).and_then(Value::as_str) {
+                    op[k] = json!(format!("{v}{suffix}"));
+                }
+            }
+            let answer = run(&mut s, step(op)).unwrap();
+            let answer = &answer["layers"][0];
+            if !suffix.is_empty() {
+                let method = answer["measure"]["method"].as_str().unwrap();
+                assert!(method.contains("geodesic, in metres"), "{answer}");
+            }
+            s.get(answer["id"].as_str().unwrap()).unwrap().clone()
+        })
+    };
+    let close = |a: &Layer, b: &Layer, field: &str| {
+        for (f, g) in a.features.iter().zip(&b.features) {
+            let (x, y) = (
+                f.properties[field].as_f64().unwrap(),
+                g.properties[field].as_f64().unwrap(),
+            );
+            assert!((x - y).abs() <= 6e-4 * x + 0.2, "{field}: {x} vs {y}");
+        }
+    };
+    let [a, b] = both(json!({"op": "distance", "input": "shops", "target": "river_dense"}));
+    close(&a, &b, "distance_m");
+    let [a, b] = both(
+        json!({"op": "nearest", "input": "addresses", "target": "shops", "k": 2, "fields": []}),
+    );
+    assert_eq!(a.features.len(), b.features.len());
+    close(&a, &b, "nearest_distance");
+    let [a, b] = both(
+        json!({"op": "spatial_join", "input": "addresses", "join": "shops", "predicate": "within_distance", "distance": 500, "how": "all", "fields": ["brand"], "keep_unmatched": false}),
+    );
+    let (n, m) = (a.features.len(), b.features.len());
+    assert!(n > 100 && n.abs_diff(m) * 200 <= n, "{n} vs {m}");
+    let [a, b] =
+        both(json!({"op": "buffer", "input": "shops", "distance": 1000, "dissolve": true}));
+    s.insert(Layer {
+        id: "a".into(),
+        ..a
+    });
+    s.insert(Layer {
+        id: "b".into(),
+        ..b
+    });
+    let mut areas = ["a", "b"].map(|id| {
+        run(
+            &mut s,
+            step(json!({"op": "area", "input": id, "geodesic": true, "field": "m2", "as": format!("{id}_area")})),
+        )
+        .unwrap();
+        s.get(&format!("{id}_area")).unwrap().features[0].properties["m2"]
+            .as_f64()
+            .unwrap()
+    });
+    areas.sort_by(f64::total_cmp);
+    assert!(areas[1] / areas[0] < 1.002, "{areas:?}");
+}
+
+#[test]
+fn an_edge_round_the_world_is_a_warning_when_measuring() {
+    let mut s = Session::new();
+    s.insert(Layer {
+        id: "jump".into(),
+        crs: Some(Crs::WGS84),
+        features: vec![Feature {
+            geometry: Some(Geometry::LineString(
+                vec![(179.0, 10.0), (-179.0, 12.0)].into(),
+            )),
+            properties: Map::new(),
+        }],
+    });
+    let answer = run(
+        &mut s,
+        step(json!({"op": "buffer", "input": "jump", "distance": 1000})),
+    )
+    .unwrap();
+    assert!(
+        answer["layers"][0]["warnings"]
+            .to_string()
+            .contains("antimeridian"),
+        "{answer}"
+    );
+}
+
+/// Review of #58: coordinates that are no degrees are refused before anything is measured, in
+/// either layer; and edges round the world are reported for either layer.
+#[test]
+fn measuring_in_degrees_checks_both_layers() {
+    let line = |a: (f64, f64), b: (f64, f64)| Geometry::LineString(vec![a, b].into());
+    let mut s = Session::new();
+    let mut add = |id: &str, crs: u32, g: Geometry<f64>| {
+        s.insert(Layer {
+            id: id.into(),
+            crs: Some(Crs::epsg(crs)),
+            features: vec![Feature {
+                geometry: Some(g),
+                properties: Map::new(),
+            }],
+        });
+    };
+    add("point", 4326, Geometry::Point(Point::new(0.0, 10.0)));
+    add("lost", 4326, line((24.1, 56.9), (241_052.0, 56.9)));
+    add("nan", 4326, line((24.1, 56.9), (f64::NAN, 56.9)));
+    add("round", 4326, line((179.0, 10.0), (-179.0, 12.0)));
+    add("grads", 4807, Geometry::Point(Point::new(1.0, 50.0)));
+    for (step, expected) in [
+        (
+            json!({"op": "buffer", "input": "lost", "distance": 10}),
+            "241052",
+        ),
+        (
+            json!({"op": "distance", "input": "point", "target": "lost"}),
+            "feature 0 of `lost`",
+        ),
+        (
+            json!({"op": "nearest", "input": "nan", "target": "point"}),
+            "NaN",
+        ),
+        (
+            json!({"op": "buffer", "input": "grads", "distance": 10}),
+            "grads",
+        ),
+    ] {
+        let e = err(&mut s, json!({"steps": [step]}));
+        assert!(e.contains(expected), "{e}");
+    }
+    let a = run(
+        &mut s,
+        json!({"steps": [{"op": "distance", "input": "point", "target": "round"}]}),
+    )
+    .unwrap();
+    let w = a["layers"][0]["warnings"].to_string();
+    assert!(w.contains("feature(s) of `round` have an edge"), "{w}");
 }
 
 /// The union used to drop, without a word, every polygon wound unlike the first one: 8.6 of

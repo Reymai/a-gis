@@ -13,7 +13,10 @@ mod stats;
 
 pub use geo_types;
 pub use session::{Session, sanitize_id};
-pub use stats::{FieldInfo, FieldStats, Inspection, Sample, SampleGeometry, Summary, TopValue};
+pub use stats::{
+    Detail, FieldInfo, FieldList, FieldStats, FieldsLeftOut, Sample, SampleGeometry, Summary,
+    TopValue, compare_numbers,
+};
 
 /// Coordinate reference system, identified by an EPSG code.
 ///

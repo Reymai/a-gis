@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 mod attrs;
 mod create;
 mod geometry;
-mod overlay;
+pub(crate) mod overlay;
 mod relate;
 
 /// Limits that keep one step from exhausting memory.
@@ -159,6 +159,7 @@ pub fn execute(
         "nearest" => relate::nearest(params(op, p)?, &mut ctx),
         "distance" => relate::distance(params(op, p)?, &mut ctx),
         "filter" => attrs::filter(params(op, p)?, &mut ctx),
+        "sort" => attrs::sort(params(op, p)?, &mut ctx),
         "join_table" => attrs::join_table(params(op, p)?, &mut ctx),
         "aggregate" => attrs::aggregate(params(op, p)?, &mut ctx),
         "points_from_table" => create::points_from_table(params(op, p)?, &mut ctx),

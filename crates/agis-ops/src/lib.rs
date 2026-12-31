@@ -6,6 +6,7 @@
 
 mod coverage;
 pub mod expr;
+mod geodesic;
 mod index;
 pub mod ops;
 mod par;
@@ -37,6 +38,7 @@ pub const OPS: &[&str] = &[
     "nearest",
     "distance",
     "filter",
+    "sort",
     "join_table",
     "aggregate",
     "points_from_table",
@@ -80,12 +82,12 @@ pub const CATALOG: &[OpDoc] = &[
     },
     OpDoc {
         name: "buffer",
-        does: "Area within a distance of each feature. Needs a projected CRS in metres, not degrees or Web Mercator (EPSG:3857).",
+        does: "Area within a distance of each feature. In a layer in degrees the distance is in metres on the ground, anywhere on Earth. Not for Web Mercator (EPSG:3857).",
         params: &[
             INPUT,
             (
                 "distance",
-                "in CRS units; negative shrinks polygons (required)",
+                "in CRS units, or metres for degrees; negative shrinks polygons (required)",
             ),
             ("segments", "segments per quarter circle, 1-90 (default 16)"),
             (
@@ -229,7 +231,10 @@ pub const CATALOG: &[OpDoc] = &[
                 "predicate",
                 "intersects (default), within, contains or within_distance",
             ),
-            ("distance", "for within_distance, in CRS units"),
+            (
+                "distance",
+                "for within_distance, in CRS units, or metres for degrees",
+            ),
             (
                 "how",
                 "first: one row per feature (default); all: one row per match",
@@ -245,14 +250,14 @@ pub const CATALOG: &[OpDoc] = &[
     },
     OpDoc {
         name: "nearest",
-        does: "The k nearest features of `target` for each feature, with their fields, `nearest_distance` and `nearest_rank`.",
+        does: "The k nearest features of `target` for each feature, with their fields, `nearest_distance` (CRS units, or metres for degrees) and `nearest_rank`.",
         params: &[
             INPUT,
             ("target", "layer to search (required)"),
             ("k", "neighbours per feature, 1-100 (default 1)"),
             (
                 "max_distance",
-                "ignore features farther than this (CRS units)",
+                "ignore features farther than this (CRS units, or metres for degrees)",
             ),
             ("fields", "fields of `target` to copy (default all)"),
             ("prefix", "put before copied field names (default none)"),
@@ -265,7 +270,7 @@ pub const CATALOG: &[OpDoc] = &[
     },
     OpDoc {
         name: "distance",
-        does: "Adds the distance from each feature to the nearest feature of `target` (0 when they touch), planar in the CRS of `input`; the accuracy is that of the input geometries.",
+        does: "Adds the distance from each feature to the nearest feature of `target` (0 when they touch), planar in the CRS of `input`, or in metres on the ellipsoid when that is in degrees; the accuracy is that of the input geometries.",
         params: &[
             INPUT,
             ("target", "layer to measure to (required)"),
@@ -284,6 +289,27 @@ pub const CATALOG: &[OpDoc] = &[
             ),
         ],
         example: r#"{"op": "filter", "input": "shops", "where": "brand IN ('Rimi', 'Lidl')", "as": "rimi_lidl"}"#,
+    },
+    OpDoc {
+        name: "sort",
+        does: "Orders features by one or more fields and can keep the first ones, e.g. the five largest. Nulls go last in either order; equal features keep their order. Numbers go by value, text by character code (so Ā comes after Z), false before true.",
+        params: &[
+            INPUT,
+            (
+                "by",
+                "field, or list of fields from the most important; for an order of its own, {\"field\": ..., \"descending\": true} (required)",
+            ),
+            (
+                "descending",
+                "largest first, for the fields of `by` without an order of their own (default false)",
+            ),
+            ("limit", "keep only the first N features (default all)"),
+            (
+                "show",
+                "field(s) whose values in the first 20 rows are given in the answer, as `rows`",
+            ),
+        ],
+        example: r#"{"op": "sort", "input": "apkaimes_area", "by": "area_m2", "descending": true, "limit": 5, "show": ["apkaime", "area_m2"], "as": "largest"}"#,
     },
     OpDoc {
         name: "join_table",
@@ -316,7 +342,7 @@ pub const CATALOG: &[OpDoc] = &[
             ),
             (
                 "stats",
-                "list of {\"fn\": count|sum|mean|min|max, \"field\": ..., \"as\": ...} (default [{\"fn\": \"count\"}])",
+                "list of {\"fn\": count|sum|mean|min|max, \"field\": ..., \"as\": ...} or just \"count\" (the default)",
             ),
             ("predicate", "with source: intersects (default) or within"),
         ],

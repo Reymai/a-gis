@@ -133,6 +133,17 @@ async fn every_tool_answer_fits_2000_tokens() {
     .await);
     assert_eq!(run["layers"][0]["features"], 3000);
     ok(&call(&client, "inspect", json!({"layer": "zone_counts"})).await);
+    // More rows than fit are cut, and the answer says so.
+    let rows = ok(&call(
+        &client,
+        "inspect",
+        json!({"layer": "addresses", "rows": 200}),
+    )
+    .await);
+    let kept = rows["rows"].as_array().unwrap().len();
+    assert!(kept > 20 && kept < 200, "{kept}");
+    let cut = rows["truncated"]["cuts"][0].as_str().unwrap();
+    assert!(cut.contains(&format!("/rows shows {kept} of 200")), "{cut}");
 
     let map = call(
         &client,
@@ -330,7 +341,21 @@ async fn answers_match_snapshots() {
     )
     .await);
     let ops = ok(&call(&client, "ops", json!({"name": "join_table"})).await);
+    let largest = ok(&call(
+        &client,
+        "run",
+        json!({"steps": [{"op": "sort", "input": "population", "by": "population", "descending": true, "limit": 3, "show": ["apkaime", "population"], "as": "largest"}]}),
+    )
+    .await);
+    let rows = ok(&call(
+        &client,
+        "inspect",
+        json!({"layer": "largest", "fields": ["apkaime"], "rows": 2}),
+    )
+    .await);
     insta::assert_json_snapshot!("open", open);
+    insta::assert_json_snapshot!("sort", largest);
+    insta::assert_json_snapshot!("rows", rows);
     insta::assert_json_snapshot!("inspect", inspect);
     insta::assert_json_snapshot!("run", run);
     insta::assert_json_snapshot!("render", render);
