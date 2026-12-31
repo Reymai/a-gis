@@ -74,7 +74,8 @@ A weekly run catches a binary that outgrew the limit.
 Sizes on 30.12.2026: Windows 9.60 MB, Linux x86_64 9.41 MB, macOS x86_64 7.93 MB, Linux arm64
 7.54 MB (limit 10,485,760 bytes).
 
-To release: bump `version` in `Cargo.toml` (and `Cargo.lock`), merge, tag the merge commit. The macOS
+To release: bump `version` in `Cargo.toml` (and `Cargo.lock`) and in the install command of `README.md`,
+give the version its section and date in `CHANGELOG.md`, merge, tag the merge commit. The macOS
 arm64 binary is cross-built on an Intel runner, because arm64 runners often do not start; the
 `macos-arm64` job tests it when one does. If that job has not run, download the archive on an Apple
 Silicon Mac and run `tools/smoke_test.sh path/to/agis` before publishing the draft.
@@ -109,8 +110,8 @@ The main package is not called `a-gis`, because npm
 an existing one (`agis`) only in punctuation. Scoped names are exempt.
 
 The first publish has to be by hand: npm's trusted publishing (from GitHub Actions, without a
-token) is set per package, and the package has to exist first. For the directory the plugin still
-needs an icon.
+token) is set per package, and the package has to exist first. The plugin's icon is
+`plugin/.claude-plugin/icon.png`, drawn from `docs/assets/icon.svg`.
 
 A wrong hash in the lockfile does not stop the installation: npm skips an optional package that
 fails its check, and the server then says that `@a-gis/<platform>` is not installed.
