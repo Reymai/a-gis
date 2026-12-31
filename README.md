@@ -4,7 +4,7 @@ A lightweight headless GIS engine in Rust for AI agents: one small binary with a
 CLI. The agent reads geodata, runs spatial analysis and draws a map image, without QGIS running.
 
 **Status: stage 3** (maps and MCP). The engine opens, inspects and converts GeoJSON, CSV and
-Shapefiles (also zipped), reprojects between EPSG codes, runs 21 spatial operations in pipelines,
+Shapefiles (also zipped), reprojects between EPSG codes, runs 22 spatial operations in pipelines,
 and draws maps to PNG and SVG. `agis mcp` serves the same commands to agents as six MCP tools.
 In the agent exam, Claude Code solved all five scenarios of the spec with only these tools
 ([docs/agent-exam.md](docs/agent-exam.md)).
@@ -24,8 +24,9 @@ agent can look at its result.
 ## Usage
 
 ```sh
-agis open testdata/riga/apkaimes_lks92.zip          # id, features, geometry types, CRS, bounds, fields
-agis inspect testdata/riga/addresses_vzd.csv        # plus 5 sample features and field statistics
+agis open testdata/riga/apkaimes_lks92.zip          # id, features, CRS, bounds, what each field holds
+agis inspect testdata/riga/addresses_vzd.csv        # plus means and most common values of the fields
+agis inspect testdata/riga/supermarkets_osm.csv --fields brand,wkt --rows 5   # read rows
 agis export testdata/riga/apkaimes_lks92.shp -o apkaimes.geojson --crs 4326
 agis export points.csv --x E --y N --source-crs 3059 -o points.shp
 agis ops                                            # the operations of `run`
@@ -37,7 +38,8 @@ agis mcp --root data/                               # the MCP server on stdin/st
 ```
 
 Every command prints one JSON document. `open` and `inspect` never print the layer itself, only a
-summary that stays under about 2 000 tokens. Warnings say when a CRS was assumed, when a datum shift
+summary that stays under about 2 000 tokens; `inspect --rows N` reads the values of up to 200 rows.
+Warnings say when a CRS was assumed, when a datum shift
 is approximate, when coordinates look swapped or are 0,0 placeholders, or when field names were
 shortened for a Shapefile. Every reprojection (`reproject`, `export` with a CRS, and steps that
 bring a second layer into the CRS of the first, under `aligned`) reports its `transformation`:

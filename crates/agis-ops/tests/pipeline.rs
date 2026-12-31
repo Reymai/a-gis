@@ -86,7 +86,7 @@ fn every_catalog_example_runs() {
     // In catalog order: `buffer` makes the `shop_areas` that later examples use.
     let answer = run(&mut s, json!({"steps": steps})).unwrap_or_else(|e| panic!("{e}"));
     let layers = answer["layers"].as_array().unwrap();
-    assert_eq!(layers.len(), 21);
+    assert_eq!(layers.len(), 22);
     for (l, d) in layers.iter().zip(agis_ops::CATALOG) {
         assert_eq!(l["op"], d.name);
         assert!(
@@ -1420,6 +1420,158 @@ fn edges_that_stay_off_are_a_warning() {
         .unwrap();
         let w = answer["layers"][0]["warnings"].to_string();
         assert!(w.contains(text), "{id}: {answer}");
+    }
+}
+
+/// Review of #59: the check for numbers in text walked the leading nulls again for each value.
+#[test]
+fn sorting_text_after_many_nulls_is_fast() {
+    let n = 100_000;
+    let rows = (0..n)
+        .map(|i| match i < n / 2 {
+            true => json!({"code": null}),
+            false => json!({"code": format!("{i:06}")}),
+        })
+        .collect();
+    let mut s = Session::new();
+    s.insert(table("t", rows));
+    let start = std::time::Instant::now();
+    let step = json!({"op": "sort", "input": "t", "by": "code", "show": "code"});
+    let a = run(&mut s, json!({"steps": [step]})).unwrap();
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    assert_eq!(a["layers"][0]["rows"][0]["code"], "050000");
+    assert_eq!(a["layers"][0]["rows_not_shown"], n - 20);
+}
+
+#[test]
+fn a_statistic_can_be_just_its_name() {
+    let mut s = example_session();
+    let mut stats = |v: Value| {
+        let step = json!({"op": "aggregate", "input": "zones", "source": "addresses", "stats": v});
+        run(&mut s, json!({"steps": [step]})).map(|a| a["layers"][0]["fields"].clone())
+    };
+    assert_eq!(
+        stats(json!(["count"])).unwrap(),
+        stats(json!([{"fn": "count"}])).unwrap()
+    );
+    let e = stats(json!(["median"])).unwrap_err().to_string();
+    assert!(e.contains("unknown variant `median`"), "{e}");
+}
+
+/// Features without geometry, one per object.
+fn table(id: &str, rows: Value) -> Layer {
+    Layer {
+        id: id.into(),
+        crs: None,
+        features: rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| Feature {
+                geometry: None,
+                properties: r.as_object().unwrap().clone(),
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn sort_orders_features_and_keeps_the_first() {
+    let mut s = Session::new();
+    s.insert(table(
+        "t",
+        json!([
+            {"id": 1, "a": "x", "n": 2},
+            {"id": 2, "a": "y", "n": 10.5},
+            {"id": 3, "a": "x", "n": null},
+            {"id": 4, "a": "y", "n": -3},
+            {"id": 5, "a": "x", "n": 10},
+            {"id": 6, "n": 2.0}
+        ]),
+    ));
+    let mut sorted = |params: Value| {
+        let mut step = json!({"op": "sort", "input": "t", "as": "r"});
+        step.as_object_mut()
+            .unwrap()
+            .extend(params.as_object().unwrap().clone());
+        let answer = run(&mut s, json!({"steps": [step]})).unwrap_or_else(|e| panic!("{e}"));
+        let layer = &answer["layers"][0];
+        let id = layer["id"].as_str().unwrap();
+        let ids: Vec<i64> = s
+            .get(id)
+            .unwrap()
+            .features
+            .iter()
+            .map(|f| f.properties["id"].as_i64().unwrap())
+            .collect();
+        (ids, layer.clone())
+    };
+    // Equal values (2 and 2.0) keep their order in both directions; nulls stay last.
+    let (ids, up) = sorted(json!({"by": "n"}));
+    assert_eq!(ids, [4, 1, 6, 5, 2, 3]);
+    assert!(
+        up["warnings"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("1 feature(s) have no `n`"),
+        "{up}"
+    );
+    assert_eq!(
+        sorted(json!({"by": "n", "descending": true})).0,
+        [2, 5, 1, 6, 4, 3]
+    );
+    // An order of its own for one field; a missing field counts as null.
+    assert_eq!(
+        sorted(json!({"by": ["a", {"field": "n", "descending": true}]})).0,
+        [5, 1, 3, 2, 4, 6]
+    );
+    // `limit` that cuts between equals says so, and `show` gives the values.
+    let (ids, top) = sorted(json!({"by": "n", "limit": 2, "show": ["id", "n"]}));
+    assert_eq!(ids, [4, 1]);
+    assert_eq!(top["rows"], json!([{"id": 4, "n": -3}, {"id": 1, "n": 2}]));
+    assert!(top.to_string().contains("1 more feature(s) have the same"));
+    assert!(top.get("rows_not_shown").is_none(), "{top}");
+    let (ids, all) = sorted(json!({"by": "id", "limit": 100}));
+    assert_eq!(ids.len(), 6);
+    assert!(all.get("warnings").is_none(), "{all}");
+}
+
+#[test]
+fn sort_warns_about_text_and_explains_errors() {
+    let mut s = Session::new();
+    s.insert(table(
+        "t",
+        json!([
+            {"n": "9", "code": "010", "minus": "-1", "comma": "9,5", "m": 1},
+            {"n": "10", "code": "009", "minus": "-2", "comma": "10,5", "m": "a"}
+        ]),
+    ));
+    let mut answer = |by: Value, limit: Value| {
+        let step = json!({"op": "sort", "input": "t", "by": by, "limit": limit});
+        run(&mut s, json!({"steps": [step]})).map(|a| a["layers"][0]["warnings"].to_string())
+    };
+    let w = |a: agis_core::Result<String>| a.unwrap();
+    assert!(w(answer(json!("n"), json!(null))).contains("written as text"));
+    assert_eq!(w(answer(json!("code"), json!(null))), "null");
+    assert!(w(answer(json!("minus"), json!(null))).contains("\\\"-1\\\" comes before \\\"-2\\\""));
+    assert!(w(answer(json!("comma"), json!(null))).contains("written as text"));
+    let down = json!({"field": "minus", "descending": true});
+    assert!(w(answer(down, json!(null))).contains("\\\"-1\\\" comes after \\\"-2\\\""));
+    let down = json!({"field": "m", "descending": true});
+    assert!(w(answer(down, json!(null))).contains("numbers come after text"));
+    assert!(w(answer(json!("m"), json!(null))).contains("numbers come before text"));
+    for (by, limit, expected) in [
+        (json!("N"), json!(null), "has no field `N`"),
+        (json!([]), json!(null), "`by` must be a field name"),
+        (
+            json!({"field": "n", "order": "desc"}),
+            json!(null),
+            "`by` must be a field name",
+        ),
+        (json!("n"), json!(0), "at least 1"),
+    ] {
+        let e = answer(by, limit).unwrap_err().to_string();
+        assert!(e.contains(expected), "{e}");
     }
 }
 

@@ -28,10 +28,10 @@ pub const TOOLS: [&str; 6] = ["open", "inspect", "run", "render", "export", "ops
 /// What the agent reads when it connects.
 pub const INSTRUCTIONS: &str = "A-GIS: a GIS engine for vector data (GeoJSON, CSV with \
 coordinates or WKT, Shapefile, zipped Shapefile). Work in this order: `open` each file (it \
-becomes a layer in the session; you get its id, CRS, bounds and fields), `inspect` a layer to \
-see sample features and field statistics, `ops` to list operations and `ops` with a name for \
+becomes a layer in the session; you get its id, CRS, bounds and what each field \
+holds), `inspect` a layer for more statistics or to read rows, `ops` to list operations and `ops` with a name for \
 its parameters, `run` to apply operations (buffer, intersect, spatial_join, join_table, \
-aggregate, filter, ...) as a list of steps, `render` to draw a map you can look at, and \
+aggregate, filter, sort, ...) as a list of steps, `render` to draw a map you can look at, and \
 `export` to save a layer. Distances, buffers and areas of layers in degrees (EPSG:4326) are \
 measured on the ellipsoid, in metres; reproject for planar work, e.g. to 3059 for Latvia or the \
 local UTM zone. Answers are summaries; \
@@ -105,6 +105,13 @@ pub struct OpenParams {
 pub struct InspectParams {
     /// Layer id, as `open` or `run` returned it.
     pub layer: String,
+    /// Only these fields (default all).
+    pub fields: Option<Vec<String>>,
+    /// Read this many rows (1 to 200) instead of the statistics: the values of `fields`, or
+    /// whole features without it. Order them first with the operation `sort`.
+    pub rows: Option<usize>,
+    /// With rows: skip this many first.
+    pub offset: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -511,7 +518,8 @@ fn to_value<T: serde::Serialize>(t: &T) -> Value {
 impl AgisServer {
     #[tool(
         description = "Load a vector file into the session as a layer. Returns the layer id, \
-        feature count, geometry types, CRS, bounds and fields (not the features). Paths are \
+        feature count, geometry types, CRS, bounds and, for each field, its type, nulls and range or example values \
+        (not the features). Paths are \
         relative to the server's folder. CSV points: lat/lon or x/y columns are found \
         automatically; otherwise pass x and y, or wkt. Pass crs when the file has none."
     )]
@@ -523,14 +531,23 @@ impl AgisServer {
     }
 
     #[tool(
-        description = "Describe a layer of the session: schema, 5 sample features and \
-        statistics of each field (min/max/mean or the most common values, nulls)."
+        description = "Describe a layer of the session: CRS, bounds and statistics of each \
+        field (nulls, distinct values, min/max/mean or the most common values). With rows, \
+        read values instead: {\"layer\": \"shops\", \"fields\": [\"brand\", \"area\"], \"rows\": 10}."
     )]
     async fn inspect(&self, Parameters(p): Parameters<InspectParams>) -> CallToolResult {
-        let input = json!({"layer": p.layer});
+        let input =
+            json!({"layer": p.layer, "fields": p.fields, "rows": p.rows, "offset": p.offset});
         self.call("inspect", input, move |s, _| {
             let layer = s.session.get(&p.layer).map_err(err)?;
-            Ok(Answer::Json(agis_io::inspect(layer)))
+            let opts = agis_io::InspectOptions {
+                fields: p.fields,
+                rows: p.rows,
+                offset: p.offset.unwrap_or(0),
+            };
+            agis_io::inspect_with(layer, &opts)
+                .map(Answer::Json)
+                .map_err(err)
         })
         .await
     }

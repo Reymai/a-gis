@@ -59,10 +59,19 @@ enum Command {
         #[command(flatten)]
         input: Input,
     },
-    /// Schema, sample features and field statistics of a layer
+    /// Schema and field statistics of a layer, or its first rows
     Inspect {
         #[command(flatten)]
         input: Input,
+        /// Only these fields, separated by commas
+        #[arg(long, value_name = "NAMES", value_delimiter = ',')]
+        fields: Option<Vec<String>>,
+        /// Print this many rows (up to 200) instead of the statistics
+        #[arg(long, value_name = "N")]
+        rows: Option<usize>,
+        /// Skip this many rows first
+        #[arg(long, value_name = "N", default_value_t = 0)]
+        offset: usize,
     },
     /// Run a pipeline of operations (a JSON file, or - for standard input)
     Run {
@@ -252,9 +261,20 @@ fn run(command: Command) -> Result<Value, String> {
             answer["format"] = Value::from(o.format.name());
             Ok(with_warnings(answer, o.warnings))
         }
-        Command::Inspect { input } => {
+        Command::Inspect {
+            input,
+            fields,
+            rows,
+            offset,
+        } => {
             let o = open(&input).map_err(e)?;
-            Ok(with_warnings(agis_io::inspect(&o.layer), o.warnings))
+            let opts = agis_io::InspectOptions {
+                fields,
+                rows,
+                offset,
+            };
+            let answer = agis_io::inspect_with(&o.layer, &opts).map_err(e)?;
+            Ok(with_warnings(answer, o.warnings))
         }
         Command::Export {
             input,

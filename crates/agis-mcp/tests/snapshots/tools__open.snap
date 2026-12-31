@@ -23,11 +23,22 @@ expression: open
   "fields": [
     {
       "name": "gid",
-      "type": "integer"
+      "type": "integer",
+      "nulls": 0,
+      "distinct": 58,
+      "min": 59,
+      "max": 116
     },
     {
       "name": "apkaime",
-      "type": "string"
+      "type": "string",
+      "nulls": 0,
+      "distinct": 58,
+      "examples": [
+        "Rumbula",
+        "Ķengarags",
+        "Čiekurkalns"
+      ]
     }
   ],
   "geometry_check": {

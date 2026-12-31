@@ -1,0 +1,17 @@
+---
+source: crates/agis-mcp/tests/tools.rs
+expression: rows
+---
+{
+  "id": "largest",
+  "features": 3,
+  "offset": 0,
+  "rows": [
+    {
+      "apkaime": "Purvciems"
+    },
+    {
+      "apkaime": "Ķengarags"
+    }
+  ]
+}
