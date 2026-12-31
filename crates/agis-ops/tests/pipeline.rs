@@ -1572,6 +1572,7 @@ fn sort_warns_about_text_and_explains_errors() {
     ] {
         let e = answer(by, limit).unwrap_err().to_string();
         assert!(e.contains(expected), "{e}");
+    }
 }
 
 /// The union used to drop, without a word, every polygon wound unlike the first one: 8.6 of
