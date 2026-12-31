@@ -50,6 +50,10 @@ edges that would otherwise move by over 0.1 m, and report them under `edges`. `e
 only the vertices, as GDAL and QGIS do; `export` warns when an edge moves by a metre or more.
 To compare such a file with its source, `reproject` it back with `"densify": false` first.
 
+Distances are in metres for layers in degrees too: `buffer`, `distance`, `nearest` and
+`within_distance` work on the WGS84 ellipsoid, across the antimeridian and around the poles. In a
+projected CRS they are planar, in its units.
+
 The built-in EPSG set includes LKS-2020 (EPSG:10305/10306, in force in Latvia since 1 October 2026).
 Between LKS-92 and LKS-2020 A-GIS applies a null shift and says so: the two differ by about
 0.07–0.15 m, and the NTv2 grid that corrects this is not shipped.
