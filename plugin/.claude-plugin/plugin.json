@@ -1,0 +1,17 @@
+{
+  "name": "a-gis",
+  "displayName": "A-GIS",
+  "version": "0.0.0",
+  "description": "Spatial analysis and maps from GeoJSON, CSV and Shapefiles: a native GIS engine as a local MCP server, and a GIS method the agent follows",
+  "author": { "name": "Raimonds Makars", "url": "https://github.com/Reymai" },
+  "homepage": "https://github.com/Reymai/a-gis",
+  "repository": "https://github.com/Reymai/a-gis",
+  "license": "MIT",
+  "keywords": ["gis", "maps", "geojson", "shapefile", "spatial-analysis"],
+  "mcpServers": {
+    "agis": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/server.js"]
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "a-gis-plugin",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "dependencies": {
+    "@a-gis/cli": "0.0.0"
+  }
+}

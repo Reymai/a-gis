@@ -1,0 +1,12 @@
+{
+  "name": "a-gis",
+  "description": "The A-GIS plugin: spatial analysis and maps for Claude Code",
+  "owner": { "name": "Raimonds Makars", "url": "https://github.com/Reymai" },
+  "plugins": [
+    {
+      "name": "a-gis",
+      "source": "./plugin",
+      "description": "Spatial analysis and maps from GeoJSON, CSV and Shapefiles, with a GIS method the agent follows"
+    }
+  ]
+}

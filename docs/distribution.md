@@ -1,7 +1,8 @@
 # Distribution and packaging
 
 Decided in December 2026. Tracked in #25 (distribution stage, after stage 3 #11). Built so far: the
-release binaries (`.github/workflows/release.yml`). The plugin, npm and Homebrew are not.
+release binaries, the npm packages (`tools/build_npm.py`) and the Claude Code plugin (`plugin/`).
+Nothing is published to npm or the plugin directory yet. Homebrew is not built.
 
 ## Goal
 
@@ -14,7 +15,7 @@ stays the primary one, and every published benchmark says which build it comes f
 ### 1. Claude Code plugin, right after the stage 3 MCP server (#20)
 
 - The plugin is the MCP server plus a GIS methodology skill. The skill tells the agent to check
-  the CRS and units before any metric operation, to refuse buffers in degrees, to watch for
+  the CRS and units before any metric operation, never to give distances in degrees, to watch for
   resolution and scale mismatches, and to attach a reproducible pipeline (the stage 2 pipeline
   JSON, rerunnable with `agis run`) to every result.
 - Optional: an auditor subagent that reviews an analysis before the map is shown.
@@ -77,6 +78,42 @@ To release: bump `version` in `Cargo.toml` (and `Cargo.lock`), merge, tag the me
 arm64 binary is cross-built on an Intel runner, because arm64 runners often do not start; the
 `macos-arm64` job tests it when one does. If that job has not run, download the archive on an Apple
 Silicon Mac and run `tools/smoke_test.sh path/to/agis` before publishing the draft.
+
+## npm packages and the plugin
+
+The release workflow also packs the five archives into six npm packages: `@a-gis/cli` (a small
+Node launcher) and one `@a-gis/<platform>` package per binary, picked by npm through `os` and `cpu`. It
+installs them on Linux (x86_64 and arm64), Windows and Intel macOS with `tools/test_npm.sh`, and
+attaches them to the draft release together with `plugin-package-lock.json`, the plugin's lockfile
+with the hashes of exactly these files. macOS arm64 is not covered by that test.
+
+The plugin lives in `plugin/`, and `.claude-plugin/marketplace.json` makes this repository a
+marketplace. `plugin/` has no `package-lock.json` yet, because the packages it would name are not on
+npm. Until it does, the plugin installs but its server does not start.
+
+Publishing is done by a person, once the draft release is checked:
+
+1. Download the `a-gis-*.tgz` files from the release and publish **these files**, never a new pack
+   of the sources, or the hashes in the lockfile will not match: first the five platform packages,
+   then `a-gis-cli-X.Y.Z.tgz`, each with `npm publish FILE.tgz --access public`. Publish as a
+   member of the npm organisation `a-gis`, which owns the scope. A pre-release version also needs `--tag next`.
+2. Run `tools/pin_plugin.py plugin-package-lock.json` with that file of the release, delete the
+   "not yet" notes in `README.md` and `plugin/README.md`, and merge the change. From then on `/plugin install a-gis --marketplace Reymai/a-gis` works.
+
+Do not bump the versions in `plugin/` with the one in `Cargo.toml`. Claude Code serves `plugin/` from
+`main`, and skips the packages when `package.json` and the lockfile disagree. So the plugin stays at
+the last published version (0.0.0: none yet) until step 2 moves it, and CI checks that its files agree.
+
+The main package is not called `a-gis`, because npm
+[refuses](https://blog.npmjs.org/post/168978377570/new-package-moniker-rules) a new name that differs from
+an existing one (`agis`) only in punctuation. Scoped names are exempt.
+
+The first publish has to be by hand: npm's trusted publishing (from GitHub Actions, without a
+token) is set per package, and the package has to exist first. For the directory the plugin still
+needs an icon.
+
+A wrong hash in the lockfile does not stop the installation: npm skips an optional package that
+fails its check, and the server then says that `@a-gis/<platform>` is not installed.
 
 ## Spike results (#19, 30.12.2026)
 

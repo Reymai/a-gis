@@ -82,7 +82,7 @@ def check(n, d, answer, tools, paths):
     checks = [("file tools stayed in the scenario folder", stays_inside(d, paths))]
     maps = sorted(p.name for p in d.glob("*.png"))
     if n != 5:
-        checks.append(("drew a map with `render`", "mcp__agis__render" in tools and bool(maps)))
+        checks.append(("drew a map with `render`", any(t in tools for t in ("mcp__agis__render", "mcp__plugin_a-gis_agis__render")) and bool(maps)))
     if n == 1:
         f = d / "address_zone.csv"
         ok = f.exists()
