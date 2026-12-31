@@ -174,6 +174,7 @@ fn open_input(name: &str, spec: &Value, files: &FileAccess) -> Result<agis_io::O
         },
         encoding: opt_string(&obj, "encoding", &what)?,
         limits: files.read,
+        allowed_dir: None,
     };
     if opts.csv.x.is_some() != opts.csv.y.is_some() {
         return Err(invalid(format!(

@@ -275,6 +275,43 @@ async fn files_stay_inside_the_folder() {
     assert!(e.contains("open files with `open`"), "{e}");
 }
 
+/// The files next to the named one are read too, so a link there must not lead outside.
+#[cfg(unix)]
+#[tokio::test]
+async fn sidecar_links_do_not_lead_outside_the_folder() {
+    use std::os::unix::fs::symlink;
+    let (client, dir) = start().await;
+    let outside = tempfile::tempdir().unwrap();
+    let riga = testdata().join("riga");
+    for ext in ["dbf", "shx", "prj", "cpg"] {
+        let secret = outside.path().join(format!("secret.{ext}"));
+        std::fs::copy(riga.join(format!("apkaimes_lks92.{ext}")), &secret).unwrap();
+        let link = dir.path().join(format!("apkaimes_lks92.{ext}"));
+        std::fs::remove_file(&link).unwrap();
+        symlink(&secret, &link).unwrap();
+        let e = error(&call(&client, "open", json!({"path": "apkaimes_lks92.shp"})).await);
+        assert!(e.contains("outside") && e.contains("copy"), "{ext}: {e}");
+        std::fs::remove_file(&link).unwrap();
+        std::fs::copy(&secret, &link).unwrap();
+    }
+    symlink(
+        outside.path().join("secret.prj"),
+        dir.path().join("depots_synthetic.prj"),
+    )
+    .unwrap();
+    let e = error(&call(&client, "open", json!({"path": "depots_synthetic.csv"})).await);
+    assert!(e.contains("outside"), "{e}");
+
+    // A link that stays in the folder works.
+    std::fs::rename(
+        dir.path().join("apkaimes_lks92.dbf"),
+        dir.path().join("table.dbf"),
+    )
+    .unwrap();
+    symlink("table.dbf", dir.path().join("apkaimes_lks92.dbf")).unwrap();
+    ok(&call(&client, "open", json!({"path": "apkaimes_lks92.shp"})).await);
+}
+
 #[tokio::test]
 async fn errors_say_how_to_fix_them() {
     let (client, _dir) = start().await;
