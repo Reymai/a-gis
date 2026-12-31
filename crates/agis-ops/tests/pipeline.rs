@@ -1982,3 +1982,64 @@ fn overlays_refuse_coordinates_that_are_not_finite() {
         }
     }
 }
+
+/// The first edge of the line is the lower edge of the first polygon. A union with the second
+/// one rounded that edge away from under the line.
+#[test]
+fn a_line_along_one_of_several_near_polygons_is_whole() {
+    use geo::{Euclidean, Length};
+    let line: Vec<(f64, f64)> = vec![
+        (24.0322056, 55.9984635),
+        (24.0376543, 56.0003076),
+        (24.0649375, 56.035966),
+    ];
+    let edge = (line[1].0 - line[0].0).hypot(line[1].1 - line[0].1);
+    let mask = [
+        polygon![(x: 24.0322056, y: 55.9984635), (x: 24.0376543, y: 56.0003076), (x: 24.0412394, y: 56.0102846), (x: 24.0289512, y: 56.0122228)],
+        polygon![(x: 24.0281464, y: 56.0204051), (x: 24.0418868, y: 56.0202417), (x: 24.042783, y: 56.0306191), (x: 24.0284317, y: 56.0328052)],
+    ];
+    let line = geo::LineString::from(line);
+    let length = Euclidean.length(&line);
+    // Wound alike or not.
+    for turned in [mask[1].clone(), mask[1].orient(Direction::Reversed)] {
+        let mut s = Session::new();
+        s.insert(overlay_layer("line", vec![line.clone().into()]));
+        s.insert(overlay_layer(
+            "mask",
+            vec![mask[0].clone().into(), turned.into()],
+        ));
+        run(
+            &mut s,
+            json!({"steps": [
+                {"op": "clip", "input": "line", "mask": "mask", "as": "in"},
+                {"op": "difference", "input": "line", "overlay": "mask", "as": "out"},
+            ]}),
+        )
+        .unwrap();
+        let of = |id: &str| match &s.get(id).unwrap().features[0].geometry {
+            Some(Geometry::LineString(l)) => Euclidean.length(l),
+            g => panic!("expected one line, got {g:?}"),
+        };
+        assert!((of("in") - edge).abs() < 1e-8, "{}", of("in"));
+        assert!((of("out") - (length - edge)).abs() < 1e-8, "{}", of("out"));
+    }
+}
+
+/// Edges were counted over the whole multipolygon, so two overlapping parts cancelled out.
+#[test]
+fn a_point_in_two_overlapping_parts_is_joined() {
+    let square = |a: f64, b: f64| polygon![(x: a, y: a), (x: b, y: a), (x: b, y: b), (x: a, y: b)];
+    let mut s = Session::new();
+    s.insert(overlay_layer("p", vec![Point::new(1.5, 1.5).into()]));
+    let both = MultiPolygon(vec![square(0.0, 2.0), square(1.0, 3.0)]);
+    s.insert(overlay_layer("m", vec![both.into()]));
+    for predicate in ["within", "intersects"] {
+        run(
+            &mut s,
+            json!({"steps": [{"op": "spatial_join", "input": "p", "join": "m", "as": predicate,
+                "predicate": predicate, "keep_unmatched": false}]}),
+        )
+        .unwrap();
+        assert_eq!(s.get(predicate).unwrap().features.len(), 1, "{predicate}");
+    }
+}

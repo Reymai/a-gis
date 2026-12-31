@@ -2,7 +2,7 @@
 //! and a prepared polygon for fast point-in-polygon tests.
 
 use agis_core::Feature;
-use agis_core::geo_types::{Coord, Geometry, LineString, Point};
+use agis_core::geo_types::{Coord, Geometry, Point};
 use geo::{BoundingRect, Distance, Euclidean};
 use rstar::{AABB, PointDistance, RTree, RTreeObject};
 
@@ -166,11 +166,19 @@ pub(crate) enum Pos {
     Outside,
 }
 
+struct Edge {
+    from: Coord<f64>,
+    to: Coord<f64>,
+    /// The polygon of the multipolygon.
+    part: u32,
+}
+
 /// A polygon or multipolygon prepared for many point-in-polygon tests: its edges are sorted
 /// into horizontal bands, so a test looks at a few edges instead of all of them.
-/// Even-odd rule over all rings, which is right for valid polygons.
+/// Even-odd rule over the rings of each polygon, so a point in two overlapping parts of an invalid
+/// multipolygon is inside.
 pub(crate) struct PreparedArea {
-    edges: Vec<(Coord<f64>, Coord<f64>)>,
+    edges: Vec<Edge>,
     min_y: f64,
     band_h: f64,
     bands: Vec<Vec<u32>>,
@@ -180,32 +188,36 @@ pub(crate) struct PreparedArea {
 impl PreparedArea {
     /// `None` when `g` is not a polygon or multipolygon.
     pub fn new(g: &Geometry<f64>) -> Option<Self> {
-        let mut rings: Vec<&LineString<f64>> = vec![];
-        match g {
-            Geometry::Polygon(p) => {
-                rings.push(p.exterior());
-                rings.extend(p.interiors());
-            }
-            Geometry::MultiPolygon(m) => {
-                for p in &m.0 {
-                    rings.push(p.exterior());
-                    rings.extend(p.interiors());
-                }
-            }
+        let parts = match g {
+            Geometry::Polygon(p) => std::slice::from_ref(p),
+            Geometry::MultiPolygon(m) => &m.0,
             _ => return None,
-        }
+        };
+        let rings = parts.iter().enumerate().flat_map(|(part, p)| {
+            std::iter::once(p.exterior())
+                .chain(p.interiors())
+                .map(move |r| (part as u32, r))
+        });
         let mut edges = vec![];
-        for r in rings {
+        for (part, r) in rings {
             for w in r.0.windows(2) {
                 if w[0] != w[1] {
-                    edges.push((w[0], w[1]));
+                    edges.push(Edge {
+                        from: w[0],
+                        to: w[1],
+                        part,
+                    });
                 }
             }
             // Rings that are not closed are closed here, as readers would.
             if let (Some(a), Some(b)) = (r.0.last(), r.0.first())
                 && a != b
             {
-                edges.push((*a, *b));
+                edges.push(Edge {
+                    from: *a,
+                    to: *b,
+                    part,
+                });
             }
         }
         let bbox = agis_core::geom::bbox([g])?;
@@ -223,8 +235,8 @@ impl PreparedArea {
         while n_bands > 1 {
             let total: usize = edges
                 .iter()
-                .map(|(a, b)| {
-                    let (lo, hi) = span(n_bands, a.y.min(b.y), a.y.max(b.y));
+                .map(|e| {
+                    let (lo, hi) = span(n_bands, e.from.y.min(e.to.y), e.from.y.max(e.to.y));
                     hi - lo + 1
                 })
                 .sum();
@@ -239,8 +251,8 @@ impl PreparedArea {
             1.0
         };
         let mut bands = vec![Vec::new(); n_bands];
-        for (i, (a, b)) in edges.iter().enumerate() {
-            let (lo, hi) = span(n_bands, a.y.min(b.y), a.y.max(b.y));
+        for (i, e) in edges.iter().enumerate() {
+            let (lo, hi) = span(n_bands, e.from.y.min(e.to.y), e.from.y.max(e.to.y));
             for list in &mut bands[lo..=hi] {
                 list.push(i as u32);
             }
@@ -260,9 +272,21 @@ impl PreparedArea {
             return Pos::Outside;
         }
         let band = (((p.y - self.min_y) / self.band_h) as usize).min(self.bands.len() - 1);
-        let mut inside = false;
+        // The edges of a band are in the order of the parts, so each part is done when the next
+        // one begins. A point on the border of a part may still be inside another one.
+        let (mut part, mut inside, mut on_part, mut on_any) = (0, false, false, false);
         for &i in &self.bands[band] {
-            let (a, b) = self.edges[i as usize];
+            let Edge {
+                from: a,
+                to: b,
+                part: of,
+            } = self.edges[i as usize];
+            if of != part {
+                if inside && !on_part {
+                    return Pos::Inside;
+                }
+                (part, inside, on_part) = (of, false, false);
+            }
             let cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
             if cross == 0.0
                 && p.x >= a.x.min(b.x)
@@ -270,21 +294,27 @@ impl PreparedArea {
                 && p.y >= a.y.min(b.y)
                 && p.y <= a.y.max(b.y)
             {
-                return Pos::Boundary;
+                (on_part, on_any) = (true, true);
             }
             // Half-open rule on y, so a vertex on the ray is counted once.
             if (a.y <= p.y) != (b.y <= p.y) && ((b.y > a.y) == (cross > 0.0)) {
                 inside = !inside;
             }
         }
-        if inside { Pos::Inside } else { Pos::Outside }
+        if inside && !on_part {
+            Pos::Inside
+        } else if on_any {
+            Pos::Boundary
+        } else {
+            Pos::Outside
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agis_core::geo_types::{Polygon, coord, polygon};
+    use agis_core::geo_types::{LineString, MultiPolygon, Polygon, coord, polygon};
     use geo::{CoordinatePosition, coordinate_position::CoordPos};
 
     #[test]
@@ -304,6 +334,29 @@ mod tests {
                     CoordPos::Outside => Pos::Outside,
                 };
                 assert_eq!(prep.locate(c), expected, "{c:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn overlapping_parts_are_one_area() {
+        let square = |x0: f64, x1: f64| polygon![(x: x0, y: x0), (x: x1, y: x0), (x: x1, y: x1), (x: x0, y: x1)];
+        let parts = [square(0., 2.), square(1., 3.), square(3., 4.)];
+        for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+            let m = MultiPolygon(order.iter().map(|i| parts[*i].clone()).collect());
+            let prep = PreparedArea::new(&Geometry::MultiPolygon(m)).unwrap();
+            for (x, y, expected) in [
+                (1.5, 1.5, Pos::Inside),
+                (0.5, 0.5, Pos::Inside),
+                // On the border of one part, inside the other.
+                (1.0, 1.5, Pos::Inside),
+                (2.0, 1.5, Pos::Inside),
+                (0.0, 0.5, Pos::Boundary),
+                // Where two parts touch.
+                (3.0, 3.0, Pos::Boundary),
+                (0.5, 2.5, Pos::Outside),
+            ] {
+                assert_eq!(prep.locate(coord! {x: x, y: y}), expected, "{x} {y}");
             }
         }
     }
