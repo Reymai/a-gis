@@ -12,17 +12,20 @@ use crate::util::{
 };
 use agis_core::geo_types::{Geometry, LineString, MultiLineString, MultiPoint, MultiPolygon};
 use agis_core::{Feature, Layer, Result};
+use geo::orient::{Direction, Orient};
 use geo::{Area, BooleanOps, Intersects, unary_union};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-/// The union of some polygons.
+/// The union of some polygons, wound either way.
+///
+/// `unary_union` takes the winding order of the first ring for all of them and silently drops
+/// polygons wound the other way. Layers do mix them: Shapefile exteriors are clockwise, results
+/// of `i_overlay` are not, and `difference` passes on untouched features as they came.
 pub(crate) fn union_all(parts: &[MultiPolygon<f64>]) -> MultiPolygon<f64> {
-    match parts {
-        [] => MultiPolygon(vec![]),
-        [one] => unary_union([one]),
-        _ => unary_union(parts.iter()),
-    }
+    let parts: Vec<MultiPolygon<f64>> =
+        parts.iter().map(|p| p.orient(Direction::Default)).collect();
+    unary_union(parts.iter())
 }
 
 fn lines_of(g: &Geometry<f64>) -> Option<MultiLineString<f64>> {
