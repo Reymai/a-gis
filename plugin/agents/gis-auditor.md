@@ -11,7 +11,8 @@ name the files you leave behind.
 1. Open the input files yourself, under new layer ids (`id`), and read every warning. Do not rely on
    layers or numbers of the analysis.
 2. Check the CRS of each input against its bounds, and that distances and areas were measured in a
-   CRS in metres that fits the place, never in degrees or Web Mercator.
+   CRS in metres that fits the place or on the ellipsoid (`measure` in the answer says so), never in
+   square degrees or Web Mercator.
 3. Run the pipeline again from the inputs and compare the numbers claimed.
 4. Check one key number by another route: another predicate, the parts against the whole, or a few
    features by hand.

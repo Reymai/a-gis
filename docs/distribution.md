@@ -15,7 +15,7 @@ stays the primary one, and every published benchmark says which build it comes f
 ### 1. Claude Code plugin, right after the stage 3 MCP server (#20)
 
 - The plugin is the MCP server plus a GIS methodology skill. The skill tells the agent to check
-  the CRS and units before any metric operation, to refuse buffers in degrees, to watch for
+  the CRS and units before any metric operation, never to give distances in degrees, to watch for
   resolution and scale mismatches, and to attach a reproducible pipeline (the stage 2 pipeline
   JSON, rerunnable with `agis run`) to every result.
 - Optional: an auditor subagent that reviews an analysis before the map is shown.

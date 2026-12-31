@@ -26,9 +26,10 @@ If something decisive is unknown, such as the CRS of a CSV with bare x and y, as
 
 ## 2. Choose a CRS for measuring
 
-- Distances and buffers in metres need a projected CRS in metres that fits the area: the national
-  grid, or the UTM zone. Never pass a distance in degrees, and never convert metres to degrees by a
-  factor.
+- For a place such as a city or a country, use a projected CRS in metres that fits it: the national
+  grid, or the UTM zone. For data across zones or the world, stay in degrees: `buffer`, `distance`,
+  `nearest` and `within_distance` then work in metres on the ellipsoid and say so under `measure`.
+- Give distances in metres. Never pass degrees, and never convert metres to degrees by a factor.
 - Never measure in Web Mercator (EPSG:3857). Away from the equator its metres are stretched: 1.8
   times in length at 57° N.
 - Bring all layers of an analysis into the same CRS.
@@ -49,6 +50,7 @@ not refuse, and do not hide it.
 - `ops NAME` gives the parameters and an example. Look there instead of guessing.
 - Decide what happens at the edges: does touching count, can a feature fall in two zones, what about
   features that match nothing? Choose `predicate` and `keep_unmatched` on purpose.
+- For "the five largest", use `sort` with `limit` and `show`; to read values, `inspect` with `rows`.
 - To count or sum over overlapping zones or buffers, dissolve them first, or things count twice.
 - Rates and densities, not raw totals, belong in a choropleth of areas of different size.
 
