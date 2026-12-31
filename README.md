@@ -21,7 +21,7 @@ as an MCP server and a command line. No QGIS, GDAL or Python needed.
 > than 1 km from every existing supermarket, tell me which five neighbourhoods have the most such area,
 > and make a map.
 
-![Map of Riga: the areas more than 1 km from a supermarket in orange, the five neighbourhoods with the most such area in dark orange](docs/assets/riga-supermarkets.png)
+<img src="docs/assets/riga-supermarkets.png" width="760" alt="Map of Riga: the areas more than 1 km from a supermarket in orange, the five neighbourhoods with the most such area in dark orange">
 
 > About 152 km² of Riga, half of the 304 km² covered by the neighbourhood layer, is more than 1 km in a
 > straight line from every Rimi, Maxima and Lidl in your list.
@@ -34,7 +34,7 @@ as an MCP server and a command line. No QGIS, GDAL or Python needed.
 > | Spilve | 8.2 km² | 85% |
 > | Buļļi | 7.3 km² | 100% |
 
-Claude Code answered this with only the A-GIS tools. The question and the answer are shortened; the map
+Claude Code answered this with A-GIS as its only GIS tool. The question and the answer are shortened; the map
 is as the agent drew it. The areas match QGIS on the same data.
 
 <sub>Map data: © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (ODbL), © Rīgas dome
@@ -164,6 +164,9 @@ The MCP server offers all this as six tools: `open`, `inspect`, `run`, `render`,
 
 An agent drew these maps too. See the [agent exam](docs/agent-exam.md) for the prompts, the checks and
 what went wrong.
+
+<sub>Data: © Centrālā statistikas pārvalde (population), © Valsts zemes dienests (addresses), © Rīgas dome
+(boundaries), all [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The delivery zones are made up.</sub>
 
 ## Limits
 
