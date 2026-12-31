@@ -328,9 +328,13 @@ fn reading_does_not_follow_links_out_of_the_allowed_directory() {
         let text = err.to_string();
         assert!(
             matches!(err, Error::Refused(_))
-                && text.contains(&format!("a.{linked}"))
+                // A file system that ignores case (macOS) finds `a.dbf` for `a.DBF`.
+                && text
+                    .to_lowercase()
+                    .contains(&format!("a.{}`", linked.to_lowercase()))
                 && text.contains("outside the allowed directory")
-                && !text.contains("s."),
+                // Where the link leads is not told.
+                && !text.contains(target.to_str().unwrap()),
             "{linked} of {name}: {text}"
         );
         // A link to a link is followed to the end.
