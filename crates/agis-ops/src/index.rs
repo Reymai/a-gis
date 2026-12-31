@@ -5,6 +5,7 @@ use agis_core::Feature;
 use agis_core::geo_types::{Coord, Geometry, Point};
 use geo::{BoundingRect, Distance, Euclidean};
 use rstar::{AABB, PointDistance, RTree, RTreeObject};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// One feature in the tree: its envelope, its index in the layer and its geometry.
 pub(crate) struct Entry<'a> {
@@ -183,6 +184,8 @@ pub(crate) struct PreparedArea {
     band_h: f64,
     bands: Vec<Vec<u32>>,
     bbox: [f64; 4],
+    /// Whether a point was found inside several parts.
+    overlap_met: AtomicBool,
 }
 
 impl PreparedArea {
@@ -263,6 +266,7 @@ impl PreparedArea {
             band_h,
             bands,
             bbox,
+            overlap_met: AtomicBool::new(false),
         })
     }
 
@@ -275,6 +279,7 @@ impl PreparedArea {
         // The edges of a band are in the order of the parts, so each part is done when the next
         // one begins. A point on the border of a part may still be inside another one.
         let (mut part, mut inside, mut on_part, mut on_any) = (0, false, false, false);
+        let mut holding = 0;
         for &i in &self.bands[band] {
             let Edge {
                 from: a,
@@ -282,9 +287,7 @@ impl PreparedArea {
                 part: of,
             } = self.edges[i as usize];
             if of != part {
-                if inside && !on_part {
-                    return Pos::Inside;
-                }
+                holding += u32::from(inside && !on_part);
                 (part, inside, on_part) = (of, false, false);
             }
             let cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
@@ -301,7 +304,11 @@ impl PreparedArea {
                 inside = !inside;
             }
         }
-        if inside && !on_part {
+        holding += u32::from(inside && !on_part);
+        if holding > 1 {
+            self.overlap_met.store(true, Ordering::Relaxed);
+        }
+        if holding > 0 {
             Pos::Inside
         } else if on_any {
             Pos::Boundary
@@ -309,6 +316,23 @@ impl PreparedArea {
             Pos::Outside
         }
     }
+}
+
+/// Says so when a point was inside several parts of one multipolygon: overlays give another
+/// answer there. `None` for the areas of valid polygons.
+pub(crate) fn overlap_warning(areas: &[Option<PreparedArea>], layer: &str) -> Option<String> {
+    let n = areas
+        .iter()
+        .flatten()
+        .filter(|a| a.overlap_met.load(Ordering::Relaxed))
+        .count();
+    (n > 0).then(|| {
+        format!(
+            "{n} invalid multipolygon(s) of `{layer}` have points in the overlap of two of their \
+             parts: the points count as inside here, but `clip`, `intersect` and `difference` \
+             repair such an overlap into a hole"
+        )
+    })
 }
 
 #[cfg(test)]
@@ -346,7 +370,6 @@ mod tests {
             let m = MultiPolygon(order.iter().map(|i| parts[*i].clone()).collect());
             let prep = PreparedArea::new(&Geometry::MultiPolygon(m)).unwrap();
             for (x, y, expected) in [
-                (1.5, 1.5, Pos::Inside),
                 (0.5, 0.5, Pos::Inside),
                 // On the border of one part, inside the other.
                 (1.0, 1.5, Pos::Inside),
@@ -358,6 +381,9 @@ mod tests {
             ] {
                 assert_eq!(prep.locate(coord! {x: x, y: y}), expected, "{x} {y}");
             }
+            assert!(!prep.overlap_met.load(Ordering::Relaxed));
+            assert_eq!(prep.locate(coord! {x: 1.5, y: 1.5}), Pos::Inside);
+            assert!(prep.overlap_met.load(Ordering::Relaxed));
         }
     }
 

@@ -127,6 +127,7 @@ fn clip_by_all(g: &Geometry<f64>, mask: &Mask, invert: bool) -> Option<Geometry<
         _ if matches!(g, Geometry::Point(_) | Geometry::MultiPoint(_)) => {
             clip_geom(g, &near.into_iter().flatten().collect(), invert)
         }
+        // The lines within a collection still go through the union.
         _ => match lines_of(g) {
             // A line is cut by all of them at once, wound alike so that they add up. A union
             // first would round their borders away from a line that runs along them.

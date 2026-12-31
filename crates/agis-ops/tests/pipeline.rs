@@ -2034,12 +2034,21 @@ fn a_point_in_two_overlapping_parts_is_joined() {
     let both = MultiPolygon(vec![square(0.0, 2.0), square(1.0, 3.0)]);
     s.insert(overlay_layer("m", vec![both.into()]));
     for predicate in ["within", "intersects"] {
-        run(
+        let out = run(
             &mut s,
             json!({"steps": [{"op": "spatial_join", "input": "p", "join": "m", "as": predicate,
                 "predicate": predicate, "keep_unmatched": false}]}),
         )
         .unwrap();
         assert_eq!(s.get(predicate).unwrap().features.len(), 1, "{predicate}");
+        assert!(out.to_string().contains("into a hole"), "{out}");
     }
+    let out = run(
+        &mut s,
+        json!({"steps": [{"op": "aggregate", "input": "m", "source": "p", "as": "n",
+            "stats": [{"fn": "count", "as": "n"}]}]}),
+    )
+    .unwrap();
+    assert_eq!(s.get("n").unwrap().features[0].properties["n"], 1);
+    assert!(out.to_string().contains("into a hole"), "{out}");
 }

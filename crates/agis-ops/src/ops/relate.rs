@@ -2,7 +2,7 @@
 
 use super::Ctx;
 use crate::geodesic::GeodesicIndex;
-use crate::index::{Index, Pos, PreparedArea, envelope, expand};
+use crate::index::{Index, Pos, PreparedArea, envelope, expand, overlap_warning};
 use crate::par;
 use crate::util::{
     FieldMerge, align, between_on_ellipsoid, check_number, crs_of, invalid, layer_like,
@@ -171,6 +171,7 @@ pub(crate) fn spatial_join(p: JoinParams, ctx: &mut Ctx) -> Result<Layer> {
     // Past the budget the workers returned empty lists, so the counts below would be wrong;
     // this check fails first.
     budget.check("`spatial_join`")?;
+    ctx.warnings.extend(overlap_warning(&prepared, &b.id));
     let several = matches.iter().filter(|m| m.len() > 1).count();
     let unmatched = matches.iter().filter(|m| m.is_empty()).count();
     let pairs: Vec<(usize, &Vec<usize>)> = matches.iter().enumerate().collect();
