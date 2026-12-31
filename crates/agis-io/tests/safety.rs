@@ -271,6 +271,76 @@ fn devices_are_not_opened() {
     assert!(err.contains("not a regular file"), "{err}");
 }
 
+/// Every file of a dataset has to be inside the allowed directory, not only the named one.
+#[cfg(unix)]
+#[test]
+fn reading_does_not_follow_links_out_of_the_allowed_directory() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let outside = dir.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    for (ext, bytes) in shapefile_parts() {
+        std::fs::write(outside.join(format!("s.{ext}")), bytes).unwrap();
+    }
+    std::fs::write(outside.join("s.csv"), "x,y\n506000,312000\n").unwrap();
+    std::fs::copy(path("riga/apkaimes_lks92.zip"), outside.join("s.zip")).unwrap();
+    std::fs::copy(
+        path("riga/delivery_zones_synthetic.geojson"),
+        outside.join("s.geojson"),
+    )
+    .unwrap();
+
+    // `linked` is a link to the file outside, the other files of the dataset are copies.
+    let open = |files: &[&str], linked: &str, target: &Path, name: &str| {
+        let work = tempfile::tempdir_in(dir.path()).unwrap();
+        for ext in files.iter().filter(|e| **e != linked) {
+            std::fs::copy(
+                outside.join(format!("s.{}", ext.to_lowercase())),
+                work.path().join(format!("a.{ext}")),
+            )
+            .unwrap();
+        }
+        symlink(target, work.path().join(format!("a.{linked}"))).unwrap();
+        let opts = |allowed_dir| OpenOptions {
+            allowed_dir,
+            ..Default::default()
+        };
+        let p = work.path().join(name);
+        // Without the limit, and with one that covers the target, links work.
+        agis_io::open_with(&p, &opts(None)).unwrap();
+        agis_io::open_with(&p, &opts(Some(dir.path().to_path_buf()))).unwrap();
+        agis_io::open_with(&p, &opts(Some(work.path().to_path_buf())))
+    };
+    let shp = ["shp", "shx", "dbf", "prj", "cpg"];
+    let mut cases: Vec<(Vec<&str>, &str, &str)> =
+        shp.iter().map(|e| (shp.to_vec(), *e, "a.shp")).collect();
+    cases.extend([
+        (vec!["shp", "shx", "DBF"], "DBF", "a.shp"),
+        (vec!["csv", "prj"], "prj", "a.csv"),
+        (vec!["csv"], "csv", "a.csv"),
+        (vec!["geojson"], "geojson", "a.geojson"),
+        (vec!["zip"], "zip", "a.zip"),
+        (vec!["zip"], "zip", "a.zip/apkaimes_lks92.shp"),
+    ]);
+    for (files, linked, name) in cases {
+        let target = outside.join(format!("s.{}", linked.to_lowercase()));
+        let err = open(&files, linked, &target, name).unwrap_err();
+        let text = err.to_string();
+        assert!(
+            matches!(err, Error::Refused(_))
+                && text.contains(&format!("a.{linked}"))
+                && text.contains("outside the allowed directory")
+                && !text.contains("s."),
+            "{linked} of {name}: {text}"
+        );
+        // A link to a link is followed to the end.
+        let hop = dir.path().join("hop");
+        symlink(&target, &hop).unwrap();
+        assert!(open(&files, linked, &hop, name).is_err(), "{linked}");
+        std::fs::remove_file(&hop).unwrap();
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn export_does_not_follow_a_link_at_the_temporary_name() {
