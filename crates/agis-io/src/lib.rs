@@ -762,7 +762,6 @@ pub fn inspect_with(layer: &Layer, opts: &InspectOptions) -> Result<Value> {
 /// that cross themselves or each other, holes outside their shell…), with the first of each
 /// and why. Research 05 §4 and §6: validity is an acceptance check, told up front.
 pub fn geometry_check(layer: &Layer) -> Value {
-    use geo::Validation;
     enum State {
         Ok,
         Null,
@@ -772,11 +771,9 @@ pub fn geometry_check(layer: &Layer) -> Value {
     let check = |f: &agis_core::Feature| match &f.geometry {
         None => State::Null,
         Some(g) if geom::vertex_count(g) == 0 => State::Empty,
-        Some(g) if valid::is_valid(g) => State::Ok,
-        // Slower, and says why.
-        Some(g) => match g.check_validation() {
+        Some(g) => match valid::check(g) {
             Ok(()) => State::Ok,
-            Err(e) => State::Invalid(e.to_string()),
+            Err(e) => State::Invalid(e),
         },
     };
     // Validation is the slow part of opening a large layer: spread it over a few threads, in

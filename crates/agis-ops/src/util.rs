@@ -318,6 +318,27 @@ pub(crate) fn polygons_of(layer: &Layer, role: &str) -> Result<Vec<(usize, Multi
     Ok(out)
 }
 
+/// Refuses lines and polygons with a coordinate that is NaN or infinite, as a Shapefile may have:
+/// an overlay has no right answer for them. A point like that is just nowhere.
+pub(crate) fn require_finite(layer: &Layer) -> Result<()> {
+    for (i, f) in layer.features.iter().enumerate() {
+        let Some(g) = &f.geometry else { continue };
+        if matches!(g, Geometry::Point(_) | Geometry::MultiPoint(_)) {
+            continue;
+        }
+        let mut finite = true;
+        agis_core::geom::for_each_coord(g, &mut |c| finite &= c.x.is_finite() && c.y.is_finite());
+        if !finite {
+            return Err(invalid(format!(
+                "feature {i} of `{}` (counting from 0) has a coordinate that is NaN or infinite; \
+                 fix the data or leave the feature out with `filter`",
+                layer.id
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The layer with its invalid polygons (self-intersections, bow-ties, rings that touch)
 /// repaired, as `ST_MakeValid` would: overlays on invalid input can silently lose parts, so
 /// they are fixed first, with a warning. Borrowed as it is when everything is valid.

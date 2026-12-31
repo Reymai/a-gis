@@ -8,6 +8,7 @@ mod coverage;
 pub mod expr;
 mod geodesic;
 mod index;
+mod mask;
 pub mod ops;
 mod par;
 pub mod pipeline;

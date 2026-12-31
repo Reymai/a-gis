@@ -1863,3 +1863,122 @@ fn masks_may_mix_winding_orders() {
         assert!((area - expected).abs() < 0.01, "{step}: {area}");
     }
 }
+
+fn overlay_layer(id: &str, geometries: Vec<Geometry<f64>>) -> Layer {
+    Layer {
+        id: id.into(),
+        crs: Some(Crs::WGS84),
+        features: geometries
+            .into_iter()
+            .map(|g| Feature {
+                geometry: Some(g),
+                properties: Map::new(),
+            })
+            .collect(),
+    }
+}
+
+/// A street on the edge of a city, from the data of Los Angeles. The box of a far district meets
+/// it as well; a union with that district rounded the edge away from under the street.
+#[test]
+fn a_line_on_the_edge_of_a_mask_is_inside() {
+    use geo::{Euclidean, Length};
+    let street = vec![
+        (-118.6593632, 34.2360828),
+        (-118.6593386, 34.2360012),
+        (-118.6715, 34.241578),
+    ];
+    let near = polygon![(x: -118.6593632, y: 34.2360828), (x: -118.6593386, y: 34.2360012), (x: -118.659227, y: 34.2358587)];
+    let far = polygon![(x: -118.168262, y: 34.124302), (x: -118.6052369, y: 34.2778315), (x: -118.6612282, y: 34.1894584)];
+    let mut s = Session::new();
+    s.insert(overlay_layer(
+        "street",
+        vec![Geometry::LineString(street.into())],
+    ));
+    s.insert(overlay_layer("mask", vec![far.into(), near.into()]));
+    run(
+        &mut s,
+        json!({"steps": [{"op": "clip", "input": "street", "mask": "mask", "as": "r"}]}),
+    )
+    .unwrap();
+    let Some(Geometry::LineString(l)) = &s.get("r").unwrap().features[0].geometry else {
+        panic!("expected one line");
+    };
+    let edge = (0.0000246_f64).hypot(0.0000816);
+    assert!((Euclidean.length(l) - edge).abs() < 1e-9, "{l:?}");
+}
+
+/// A point on the border between two polygons is in both, and one part stands alone.
+#[test]
+fn clip_keeps_points_on_borders_and_unwraps_one_part() {
+    let rect = |x0: f64, x1: f64| polygon![(x: x0, y: 0.1), (x: x1, y: 0.1), (x: x1, y: 0.7), (x: x0, y: 0.7)];
+    let mut s = Session::new();
+    s.insert(overlay_layer(
+        "mask",
+        vec![rect(0.1, 0.3).into(), rect(0.3, 0.9).into()],
+    ));
+    s.insert(overlay_layer(
+        "points",
+        vec![
+            Point::new(0.3, 0.1).into(),
+            Point::new(0.3, 0.7).into(),
+            Point::new(0.3, 0.4).into(),
+        ],
+    ));
+    let inside = polygon![(x: 0.5, y: 0.2), (x: 0.6, y: 0.2), (x: 0.6, y: 0.3)];
+    s.insert(overlay_layer(
+        "one",
+        vec![MultiPolygon(vec![inside]).into()],
+    ));
+    run(
+        &mut s,
+        json!({"steps": [
+            {"op": "clip", "input": "points", "mask": "mask", "as": "p"},
+            {"op": "clip", "input": "one", "mask": "mask", "as": "q"},
+        ]}),
+    )
+    .unwrap();
+    assert_eq!(s.get("p").unwrap().features.len(), 3);
+    assert!(matches!(
+        s.get("q").unwrap().features[0].geometry,
+        Some(Geometry::Polygon(_))
+    ));
+}
+
+/// Such a mask would have a wrong inside, and the overlay of `geo` panics on it.
+#[test]
+fn overlays_refuse_coordinates_that_are_not_finite() {
+    for bad in [f64::NAN, f64::INFINITY] {
+        let ring = (0..60)
+            .map(|i| {
+                let a = f64::from(i) / 60.0 * std::f64::consts::TAU;
+                (if i == 2 { bad } else { 24.0 + a.cos() }, 56.0 + a.sin())
+            })
+            .collect::<Vec<_>>();
+        let circle = geo::Polygon::new(ring.into(), vec![]);
+        let line = geo::LineString::from(vec![(24.0, 55.74), (24.3, 55.76)]);
+        let mut s = Session::new();
+        s.insert(overlay_layer("line", vec![line.into()]));
+        s.insert(overlay_layer(
+            "good",
+            vec![polygon![(x: 24.0, y: 55.0), (x: 25.0, y: 55.0), (x: 25.0, y: 56.0)].into()],
+        ));
+        s.insert(overlay_layer("circle", vec![circle.into()]));
+        for step in [
+            json!({"op": "clip", "input": "line", "mask": "circle", "as": "r"}),
+            json!({"op": "intersect", "input": "line", "overlay": "circle", "as": "r"}),
+            json!({"op": "difference", "input": "line", "overlay": "circle", "as": "r"}),
+            json!({"op": "difference", "input": "circle", "overlay": "good", "as": "r"}),
+            json!({"op": "union", "input": "good", "overlay": "circle", "as": "r"}),
+            json!({"op": "union", "input": "circle", "as": "r"}),
+        ] {
+            let e = run(&mut s, json!({ "steps": [step] }))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains("feature 0 of `circle`") && e.contains("NaN or infinite"),
+                "{step}: {e}"
+            );
+        }
+    }
+}
