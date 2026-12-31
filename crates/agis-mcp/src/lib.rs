@@ -31,7 +31,8 @@ coordinates or WKT, Shapefile, zipped Shapefile). Work in this order: `open` eac
 becomes a layer in the session; you get its id, CRS, bounds and what each field \
 holds), `inspect` a layer for more statistics or to read rows, `ops` to list operations and `ops` with a name for \
 its parameters, `run` to apply operations (buffer, intersect, spatial_join, join_table, \
-aggregate, filter, sort, ...) as a list of steps, `render` to draw a map you can look at, and \
+aggregate, filter, sort, ...) as a list of steps, checks included, with `show` on the steps whose \
+values you need, `render` to draw a map you can look at, and \
 `export` to save a layer. Distances, buffers and areas of layers in degrees (EPSG:4326) are \
 measured on the ellipsoid, in metres; reproject for planar work, e.g. to 3059 for Latvia or the \
 local UTM zone. Answers are summaries; \
@@ -118,7 +119,8 @@ pub struct InspectParams {
 pub struct RunParams {
     /// Operations in order, each {"op": ..., "input": layer, "as": new_layer, ...parameters},
     /// e.g. [{"op": "buffer", "input": "shops", "distance": 1000, "as": "shop_areas"}]. Steps
-    /// use layers of the session and the `as` of earlier steps. `ops` lists the operations.
+    /// use layers of the session and the `as` of earlier steps. `ops` lists the operations. Any
+    /// step can have "show": ["name", "area_m2"] to get the values of those fields in the answer.
     pub steps: Vec<Value>,
     /// What the pipeline does, for the record.
     pub description: Option<String>,
@@ -558,8 +560,10 @@ impl AgisServer {
         description = "Run spatial operations on layers of the session, as a list of steps \
         that each add a layer: {\"steps\": [{\"op\": \"reproject\", \"input\": \"shops\", \
         \"crs\": 3059, \"as\": \"shops_m\"}, {\"op\": \"buffer\", \"input\": \"shops_m\", \
-        \"distance\": 1000, \"as\": \"shop_areas\"}]}. Returns a summary of each new layer \
-        (count, fields, bounds). Call `ops` for the operations and their parameters. If a step \
+        \"distance\": 1000, \"as\": \"shop_areas\"}, {\"op\": \"area\", \"input\": \"shop_areas\", \
+        \"as\": \"sizes\", \"show\": [\"brand\", \"area_m2\"]}]}. Returns a summary of each new layer \
+        (count, fields, bounds) and, for a step with `show`, the values of those fields, so that \
+        no `inspect` is needed after it. Put steps that follow from each other in one call. Call `ops` for the operations and their parameters. If a step \
         fails, none of the layers of this call are kept."
     )]
     async fn run(&self, Parameters(p): Parameters<RunParams>) -> CallToolResult {

@@ -67,9 +67,6 @@ pub(crate) fn filter(p: FilterParams, ctx: &mut Ctx) -> Result<Layer> {
     Ok(layer_like(layer, features))
 }
 
-/// Most rows given by `show`.
-const SHOW_ROWS: usize = 20;
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SortParams {
@@ -78,7 +75,6 @@ pub(crate) struct SortParams {
     #[serde(default)]
     descending: bool,
     limit: Option<usize>,
-    show: Option<OneOrMany>,
 }
 
 struct SortKey {
@@ -191,10 +187,6 @@ pub(crate) fn sort(p: SortParams, ctx: &mut Ctx) -> Result<Layer> {
     let keys = sort_keys(p.by, p.descending)?;
     let names: Vec<String> = keys.iter().map(|k| k.field.clone()).collect();
     check_fields(layer, &names, "by")?;
-    let show = p.show.map(OneOrMany::into_vec);
-    if let Some(show) = &show {
-        check_fields(layer, show, "show")?;
-    }
     if p.limit == Some(0) {
         return Err(invalid("`limit` must be at least 1"));
     }
@@ -247,19 +239,10 @@ pub(crate) fn sort(p: SortParams, ctx: &mut Ctx) -> Result<Layer> {
         }
         rows.truncate(limit);
     }
-    let sorted = layer_like(
+    Ok(layer_like(
         layer,
         rows.iter().map(|r| layer.features[*r].clone()).collect(),
-    );
-    if let Some(show) = show {
-        let shown = sorted.rows(&show, 0, SHOW_ROWS);
-        if sorted.features.len() > shown.len() {
-            let more = sorted.features.len() - shown.len();
-            ctx.info.insert("rows_not_shown".into(), Value::from(more));
-        }
-        ctx.info.insert("rows".into(), serde_json::json!(shown));
-    }
-    Ok(sorted)
+    ))
 }
 
 /// A join key: text as it is, numbers in their shortest form, so `15` matches `"15"` (but
